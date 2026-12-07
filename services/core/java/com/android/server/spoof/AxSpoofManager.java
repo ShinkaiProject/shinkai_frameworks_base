@@ -160,6 +160,7 @@ public class AxSpoofManager implements IAxSpoofManager {
     private ContentObserver mObserver;
     private volatile boolean mReady = false;
     private volatile DuckRkpManager mDuckRkp;
+    private KeyboxAlerts mKeyboxAlerts;
 
     public AxSpoofManager() {
         mHandlerThread = new HandlerThread("AxSpoofManager");
@@ -177,6 +178,9 @@ public class AxSpoofManager implements IAxSpoofManager {
         mResolver = mContext.getContentResolver();
 
         mDuckRkp = new DuckRkpManager(mContext, mHandler, this::onDuckRkpChanged);
+        mKeyboxAlerts = new KeyboxAlerts(mContext);
+        TrickyStoreService.getInstance().setRevocationListener((xml, status, reason) ->
+                mHandler.post(() -> onKeyboxRevocationChecked(xml, status, reason)));
         for (String key : WATCHED_KEYS) {
             refreshKey(key);
         }
@@ -187,15 +191,28 @@ public class AxSpoofManager implements IAxSpoofManager {
                 if (uri == null) return;
                 final String last = uri.getLastPathSegment();
                 if (last == null) return;
-                if (TRICKYSTORE_ENABLED_KEY.equals(last)) {
-                    mDuckRkp.onSettingsChanged(true);
+                if (KeyboxAlerts.ENABLED_KEY.equals(last)) {
+                    syncKeyboxAlerts();
                     return;
                 }
-                if (Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(last)
-                        || Settings.Secure.SPOOF_DUCK_RKP_ENABLED.equals(last)) {
+                if (TRICKYSTORE_ENABLED_KEY.equals(last)) {
+                    mDuckRkp.onSettingsChanged(true);
+                    syncKeyboxAlerts();
+                    return;
+                }
+                final boolean keyboxChanged =
+                        Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(last)
+                        || Settings.Secure.SPOOF_DUCK_RKP_ENABLED.equals(last);
+                if (keyboxChanged) {
                     mDuckRkp.onSettingsChanged(false);
                 }
                 refreshKey(last);
+                if (keyboxChanged) {
+                    // A new keybox (mirror update or import): drop alerts about the old
+                    // one and check the new one's revocation status on the next pass.
+                    TrickyStoreService.getInstance().resetRevocationCooldown();
+                    syncKeyboxAlerts();
+                }
                 if (Settings.Secure.SPOOF_PIF_CONFIG.equals(last)) {
                     onPifConfigChanged();
                 }
@@ -207,6 +224,8 @@ public class AxSpoofManager implements IAxSpoofManager {
                     Settings.Secure.getUriFor(key), false, mObserver, UserHandle.USER_ALL);
         }
         mResolver.registerContentObserver(Settings.System.getUriFor(TRICKYSTORE_ENABLED_KEY),
+                false, mObserver, UserHandle.USER_SYSTEM);
+        mResolver.registerContentObserver(Settings.Secure.getUriFor(KeyboxAlerts.ENABLED_KEY),
                 false, mObserver, UserHandle.USER_SYSTEM);
 
         mActivated = Settings.Secure.getIntForUser(
@@ -237,6 +256,7 @@ public class AxSpoofManager implements IAxSpoofManager {
         mContext.registerReceiverAsUser(mPackageAddedReceiver, UserHandle.ALL, filter, null, mHandler);
 
         if (mActivated) scheduleFirstRefresh();
+        syncKeyboxAlerts();
 
         mReady = true;
         Log.i(TAG, "AxSpoofManager ready");
@@ -497,6 +517,36 @@ public class AxSpoofManager implements IAxSpoofManager {
         } catch (Exception e) {
             Log.e(TAG, "Fingerprint refresh failed", e);
         }
+        syncKeyboxAlerts();
+    }
+
+    /**
+     * The keybox the alerts are about: the stored one, as XML. Null when there is
+     * none or it isn't the one in use (TrickyStore off, Duck RKP generates its own).
+     */
+    private String alertKeyboxXml() {
+        final boolean trickyStoreOn = Settings.System.getIntForUser(
+                mResolver, TRICKYSTORE_ENABLED_KEY, 1, UserHandle.USER_SYSTEM) != 0;
+        if (!mActivated || !trickyStoreOn || isDuckRkpEnabled()) return null;
+        String stored = getCached(Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX);
+        return stored == null || stored.trim().isEmpty()
+                ? null : TrickyStoreService.decodeKeybox(stored);
+    }
+
+    /** Imported by the user, as opposed to the official mirror's (the default). */
+    private boolean isUserKeybox() {
+        return KEYBOX_SOURCE_USER.equals(Settings.Secure.getStringForUser(
+                mResolver, KEYBOX_SOURCE_KEY, UserHandle.USER_SYSTEM));
+    }
+
+    private void syncKeyboxAlerts() {
+        if (mKeyboxAlerts == null || mResolver == null) return;
+        mKeyboxAlerts.sync(alertKeyboxXml(), isUserKeybox());
+    }
+
+    private void onKeyboxRevocationChecked(String xml, String status, String reason) {
+        if (mKeyboxAlerts == null || mResolver == null) return;
+        mKeyboxAlerts.onRevocationChecked(xml, alertKeyboxXml(), isUserKeybox(), status, reason);
     }
 
     /**
