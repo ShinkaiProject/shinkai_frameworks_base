@@ -783,6 +783,12 @@ public final class PlayIntegritySpoofService {
         return mBuildFields;
     }
 
+    public String getSpoofedBuildField(String key) {
+        ensureLoaded();
+        if (!mConfigLoaded || key == null) return null;
+        return mBuildFields.get(key);
+    }
+
     public String getSpoofVendingFinger() {
         return mSpoofVendingFinger;
     }

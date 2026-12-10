@@ -864,34 +864,19 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
                 }
             }
 
-            if (needGenerate) {
-                metadata = buildSoftwareAttestedKey(
-                        descriptor, iSecurityLevel, securityLevel, flags,
-                        requesterUid, packages);
-            } else if (needHack) {
-                KeyMetadata hardwareMetadata = null;
-                try {
-                    hardwareMetadata = iSecurityLevel.generateKey(descriptor,
-                            mAttestKeyDescriptor,
-                            constructKeyGenerationArguments(), flags, additionalEntropy);
-                } catch (KeyStoreException e) {
-                    Log.w(TAG, "Hardware key generation failed; falling back to "
-                            + "software keybox for " + mEntryAlias, e);
-                    if (e.getErrorCode()
-                            == KeymasterDefs.KM_ERROR_ATTESTATION_KEYS_NOT_PROVISIONED) {
-                        TrickyStoreService.getInstance().noteAttestationKeysMissing();
-                    }
-                }
-                if (hardwareMetadata == null || hardwareMetadata.certificate == null) {
-                    Log.i(TAG, "Hardware produced no usable attestation; using "
-                            + "software keybox for " + mEntryAlias);
-                    deleteKeyQuietly(descriptor);
+            if (needGenerate || needHack) {
+                // Prefer keystore2 generateKey so its reply carries the leaf;
+                // fall back to the software import only if it does not.
+                metadata = tryGenerateAttestedKey(
+                        descriptor, iSecurityLevel, flags, additionalEntropy);
+                if (metadata == null) {
                     metadata = buildSoftwareAttestedKey(
                             descriptor, iSecurityLevel, securityLevel, flags,
                             requesterUid, packages);
                 } else {
+                    // No-op when the keystore2 post-processor already re-signed it.
                     metadata = maybeUpdateAttestedCertificate(
-                            descriptor, hardwareMetadata, packages);
+                            descriptor, metadata, packages);
                 }
             } else {
                 metadata = iSecurityLevel.generateKey(descriptor,
@@ -935,6 +920,51 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
         }
     }
 
+    private boolean canSoftwareAttest(String[] packages) {
+        try {
+            if (packages == null) {
+                packages = ActivityThread.getPackageManager()
+                        .getPackagesForUid(Process.myUid());
+            }
+            if (packages == null) return false;
+            TrickyStoreService service = TrickyStoreService.getInstance();
+            if (!service.hasKeyboxes()) {
+                service.refreshKeyBox();
+            }
+            if (!service.hasKeyboxes()) return false;
+            // needHack/needGenerate follow the TEE probe. That probe can come
+            // back healthy while KeyMint still rejects the device ids, and the
+            // storage key would then be thrown away. A targeted package with a
+            // keybox can take a generated chain either way.
+            return service.isAttestationTarget(Process.myUid(), packages);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to check software attestation fallback", e);
+            return false;
+        }
+    }
+
+    // keystore2-attested key if its reply carries a leaf, else null to fall back.
+    private KeyMetadata tryGenerateAttestedKey(
+            KeyDescriptor descriptor, KeyStoreSecurityLevel iSecurityLevel,
+            int flags, byte[] additionalEntropy) throws Exception {
+        try {
+            KeyMetadata metadata = iSecurityLevel.generateKey(descriptor,
+                    mAttestKeyDescriptor,
+                    constructKeyGenerationArguments(), flags, additionalEntropy);
+            if (metadata != null && metadata.certificate != null
+                    && metadata.certificate.length > 0) {
+                return metadata;
+            }
+        } catch (KeyStoreException e) {
+            Log.i(TAG, "Keystore attestation unavailable for " + mEntryAlias
+                    + "; using software fallback");
+            if (e.getErrorCode() == KeymasterDefs.KM_ERROR_ATTESTATION_KEYS_NOT_PROVISIONED) {
+                TrickyStoreService.getInstance().noteAttestationKeysMissing();
+            }
+        }
+        deleteKeyQuietly(descriptor);
+        return null;
+    }
     private KeyMetadata buildSoftwareAttestedKey(
             KeyDescriptor descriptor,
             KeyStoreSecurityLevel iSecurityLevel,
