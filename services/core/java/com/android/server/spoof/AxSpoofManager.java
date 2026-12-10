@@ -491,10 +491,7 @@ public class AxSpoofManager implements IAxSpoofManager {
      */
     private void onPackageAdded(String pkg) {
         if (!mActivated) return;
-        if (mResolver == null || TrickyStoreService.XPOSED_PACKAGES.contains(pkg)
-                || TrickyStoreService.UNNECESSARY_PACKAGES.contains(pkg)) {
-            return;
-        }
+        if (mResolver == null || TrickyStoreService.isAutoTargetExcluded(pkg)) return;
         // The user can switch auto-targeting off and manage the list by hand.
         if (Settings.System.getIntForUser(
                 mResolver, AUTO_TARGET_KEY, 0, UserHandle.USER_SYSTEM) == 0) return;
