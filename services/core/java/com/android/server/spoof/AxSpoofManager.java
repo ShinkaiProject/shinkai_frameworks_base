@@ -89,6 +89,7 @@ public class AxSpoofManager implements IAxSpoofManager {
 
     private static final String PIF_ENABLED_KEY = "spoof_pif_enabled";
     private static final String TRICKYSTORE_ENABLED_KEY = "spoof_trickystore_enabled";
+    private static final String AUTO_TARGET_KEY = "spoof_trickystore_auto_target";
     private static final String LAST_AUTO_FETCH_KEY = "spoof_pif_last_auto_fetch";
     private static final long AUTO_FETCH_COOLDOWN_MS = TimeUnit.DAYS.toMillis(1);
     private static final Pattern PLAIN_DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
@@ -431,6 +432,9 @@ public class AxSpoofManager implements IAxSpoofManager {
                 || TrickyStoreService.UNNECESSARY_PACKAGES.contains(pkg)) {
             return;
         }
+        // The user can switch auto-targeting off and manage the list by hand.
+        if (Settings.System.getIntForUser(
+                mResolver, AUTO_TARGET_KEY, 0, UserHandle.USER_SYSTEM) == 0) return;
         // Spoofing being active isn't enough: with TrickyStore switched off its target list
         // is none of our business.
         if (Settings.System.getIntForUser(
