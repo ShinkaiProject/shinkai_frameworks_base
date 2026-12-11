@@ -882,9 +882,29 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
                             descriptor, metadata, packages);
                 }
             } else {
-                metadata = iSecurityLevel.generateKey(descriptor,
-                        mAttestKeyDescriptor,
-                        constructKeyGenerationArguments(), flags, additionalEntropy);
+                try {
+                    metadata = iSecurityLevel.generateKey(descriptor,
+                            mAttestKeyDescriptor,
+                            constructKeyGenerationArguments(), flags, additionalEntropy);
+                } catch (KeyStoreException e) {
+                    // Leaf hack needs a TEE certificate. This device either has no
+                    // attestation key, or KeyMint rejects the spoofed device ids
+                    // (CANNOT_ATTEST_IDS) before it looks for one. A healthy TEE
+                    // probe is also cached for the life of the process, so the
+                    // request would keep failing. Generate the chain instead.
+                    int error = e.getErrorCode();
+                    if ((error != KeymasterDefs.KM_ERROR_ATTESTATION_KEYS_NOT_PROVISIONED
+                            && error != KeymasterDefs.KM_ERROR_CANNOT_ATTEST_IDS)
+                            || !eligible || !canSoftwareAttest(packages)) {
+                        throw e;
+                    }
+                    Log.w(TAG, "KeyMint cannot attest (" + error
+                            + "); generating a certificate for " + mEntryAlias);
+                    TrickyStoreService.getInstance().noteAttestationKeysMissing();
+                    metadata = buildSoftwareAttestedKey(
+                            descriptor, iSecurityLevel, securityLevel, flags,
+                            requesterUid, packages);
+                }
             }
 
             AndroidKeyStorePublicKey publicKey =
@@ -968,6 +988,7 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
         deleteKeyQuietly(descriptor);
         return null;
     }
+
     private KeyMetadata buildSoftwareAttestedKey(
             KeyDescriptor descriptor,
             KeyStoreSecurityLevel iSecurityLevel,

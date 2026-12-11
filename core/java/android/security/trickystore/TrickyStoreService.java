@@ -741,6 +741,7 @@ public class TrickyStoreService {
         String xml = fetched.success && fetched.value != null ? decodeKeybox(fetched.value) : null;
         if (xml != null) checkKeyboxRevocation(xml);
     }
+
     private void checkKeyboxRevocation(String xml) {
         if (Process.myUid() != Process.SYSTEM_UID) {
             if (REVOCATION_CACHE_FILE.exists()) checkCachedRevocation(extractCertSerials(xml));
@@ -979,6 +980,21 @@ public class TrickyStoreService {
         return false;
     }
 
+    /**
+     * True for any non-skip target. Unlike {@link #needHack} and
+     * {@link #needGenerate}, this does not consult the TEE probe.
+     */
+    public boolean isAttestationTarget(int callingUid, String[] packages) {
+        if (packages == null) return false;
+        maybeRefreshTargets();
+        for (String pkg : packages) {
+            if (XPOSED_PACKAGES.contains(pkg)) continue;
+            Mode mode = mPackageModes.get(pkg);
+            if (mode != null && mode != Mode.SKIP) return true;
+        }
+        return false;
+    }
+
     private void maybeRefreshTargets() {
         long now = System.currentTimeMillis();
         if (now - mLastTargetsRefreshMs >= TARGETS_REFRESH_COOLDOWN_MS) {
@@ -1073,5 +1089,19 @@ public class TrickyStoreService {
     public boolean isTeeBroken() {
         ensureTeeStatus();
         return Boolean.TRUE.equals(mTeeBroken);
+    }
+
+    /**
+     * KeyMint could not produce an attestation certificate. That is either
+     * ATTESTATION_KEYS_NOT_PROVISIONED or CANNOT_ATTEST_IDS for the spoofed
+     * device ids. A healthy probe result is cached for the life of this
+     * process, which would leave AUTO targets on leaf hack with nothing to
+     * rewrite. Remember that so the following calls generate a chain instead.
+     */
+    public void noteAttestationKeysMissing() {
+        mTeeBroken = Boolean.TRUE;
+        mTeeCheckedAtMs = System.currentTimeMillis();
+        AttestationUtils.setTeeBroken(true);
+        Log.w(TAG, "KeyMint cannot attest; using certificate generation");
     }
 }
