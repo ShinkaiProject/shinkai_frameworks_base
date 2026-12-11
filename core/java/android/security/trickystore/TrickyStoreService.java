@@ -924,7 +924,11 @@ public class TrickyStoreService {
                     alias, KeyProperties.PURPOSE_SIGN)
                     .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
                     .setDigests(KeyProperties.DIGEST_SHA256)
-                    .setAttestationChallenge(new byte[16]);
+                    .setAttestationChallenge(new byte[16])
+                    // A targeted request attests device ids. A challenge-only key
+                    // can succeed on this KeyMint and cache a healthy TEE, after
+                    // which the real request dies with CANNOT_ATTEST_IDS.
+                    .setDevicePropertiesAttestationIncluded(true);
             kpg.initialize(builder.build());
             kpg.generateKeyPair();
             Log.i(TAG, "Attested key generation probe successful");
@@ -932,7 +936,9 @@ public class TrickyStoreService {
         } catch (Exception e) {
             // A failed probe is not proof of a damaged TEE. Unsupported attestation
             // or unavailable provisioning may produce the same failure.
-            Log.w(TAG, "Attested key generation probe unavailable", e);
+            Throwable cause = e;
+            while (cause.getCause() != null) cause = cause.getCause();
+            Log.w(TAG, "Hardware attestation unavailable, falling back to keybox: " + cause);
             return true;
         } finally {
             if (ks != null) {
