@@ -32,6 +32,7 @@ import android.os.HandlerThread;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.security.pif.PlayIntegritySpoofService;
+import android.security.trickystore.KeyBoxManager;
 import android.security.trickystore.TrickyStoreService;
 import android.util.Base64;
 import android.util.Log;
@@ -95,7 +96,15 @@ public class AxSpoofManager implements IAxSpoofManager {
     private static final Pattern PLAIN_DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
 
     private static final String KEYBOX_SOURCE_KEY = "spoof_trickystore_keybox_source";
+    private static final String KEYBOX_SOURCE_OFFICIAL = "official";
     private static final String KEYBOX_SOURCE_USER = "user";
+    private static final String LAST_FETCHED_KEY = "spoof_trickystore_last_fetched";
+    private static final String LAST_REVOCATION_CHECK_KEY =
+            "spoof_trickystore_last_revocation_check";
+    private static final String LAST_REVOCATION_STATUS_KEY =
+            "spoof_trickystore_last_revocation_status";
+    private static final String LAST_REVOCATION_REASON_KEY =
+            "spoof_trickystore_last_revocation_reason";
     private static final String OFFICIAL_KEYBOX_URL =
             "https://gitea.com/Evolution-X/keybox/raw/branch/main/keybox.xml";
 
@@ -750,9 +759,28 @@ public class AxSpoofManager implements IAxSpoofManager {
             return; // unchanged
         }
 
+        String problem = KeyBoxManager.validate(xml);
+        if (problem != null) {
+            Log.w(TAG, "Official keybox failed validation (" + problem
+                    + "), keeping the current one");
+            return;
+        }
+
         String encoded = Base64.encodeToString(xml.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
         Settings.Secure.putStringForUser(
                 mResolver, Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX, encoded, UserHandle.USER_SYSTEM);
+        Settings.Secure.putStringForUser(
+                mResolver, KEYBOX_SOURCE_KEY, KEYBOX_SOURCE_OFFICIAL, UserHandle.USER_SYSTEM);
+        Settings.Secure.putLongForUser(
+                mResolver, LAST_FETCHED_KEY, System.currentTimeMillis(), UserHandle.USER_SYSTEM);
+        // Clear cached revocation metadata for the previous keybox so Settings
+        // re-checks the replacement instead of displaying stale status.
+        Settings.Secure.putLongForUser(
+                mResolver, LAST_REVOCATION_CHECK_KEY, 0L, UserHandle.USER_SYSTEM);
+        Settings.Secure.putStringForUser(
+                mResolver, LAST_REVOCATION_STATUS_KEY, "", UserHandle.USER_SYSTEM);
+        Settings.Secure.putStringForUser(
+                mResolver, LAST_REVOCATION_REASON_KEY, "", UserHandle.USER_SYSTEM);
 
         killGmsFamily();
         Log.i(TAG, "Auto-refreshed official keybox");
