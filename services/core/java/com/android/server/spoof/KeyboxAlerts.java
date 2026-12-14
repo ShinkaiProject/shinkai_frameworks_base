@@ -70,7 +70,7 @@ final class KeyboxAlerts {
     private static final String SUB_SETTINGS = "com.android.settings.SubSettings";
     private static final String EXTRA_SHOW_FRAGMENT = ":settings:show_fragment";
     private static final String TRICKYSTORE_FRAGMENT =
-            "org.evolution.settings.fragments.miscellaneous.TrickyStore";
+            "com.android.settings.system.spoofing.TrickyStore";
 
     private static final long DAY_MS = TimeUnit.DAYS.toMillis(1);
     private static final Pattern PEM = Pattern.compile(
