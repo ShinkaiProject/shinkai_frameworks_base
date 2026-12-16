@@ -38,19 +38,25 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.TriggerEvent;
 import android.hardware.TriggerEventListener;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.PowerManager;
 import android.os.PowerManager.WakeLock;
+import android.os.RemoteException;
+import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.Trace;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.service.quickaccesswallet.QuickAccessWalletClient;
+import android.text.TextUtils;
 import android.util.MutableBoolean;
 import android.util.Slog;
+import android.view.Display;
 import android.view.KeyEvent;
+import android.view.WindowManagerGlobal;
 
 import com.android.internal.R;
 import com.android.internal.annotations.VisibleForTesting;
@@ -59,6 +65,8 @@ import com.android.internal.logging.UiEvent;
 import com.android.internal.logging.UiEventLogger;
 import com.android.internal.logging.UiEventLoggerImpl;
 import com.android.internal.logging.nano.MetricsProto.MetricsEvent;
+import com.android.internal.policy.IKeyguardDismissCallback;
+import com.android.internal.statusbar.IStatusBarService;
 import com.android.server.statusbar.StatusBarManagerInternal;
 import com.android.server.wm.WindowManagerInternal;
 
@@ -124,6 +132,12 @@ public class GestureLauncherService extends SystemService {
 
     /** Indicates wallet launch is selected as target action for multi target double tap power. */
     @VisibleForTesting static final int LAUNCH_WALLET_ON_DOUBLE_TAP_POWER = 1;
+
+    /** Indicates flashlight toggle is selected as target action for multi target double tap power. */
+    @VisibleForTesting static final int TOGGLE_FLASHLIGHT_ON_DOUBLE_TAP_POWER = 2;
+
+    /** Indicates custom app launch is selected as target action for multi target double tap power. */
+    @VisibleForTesting static final int LAUNCH_CUSTOM_APP_ON_DOUBLE_TAP_POWER = 3;
 
     /** Number of taps required to launch the double tap shortcut (either camera or wallet). */
     public static final int DOUBLE_POWER_TAP_COUNT_THRESHOLD = 2;
@@ -193,6 +207,15 @@ public class GestureLauncherService extends SystemService {
 
     /** Whether wallet double tap power button gesture is currently enabled. */
     private boolean mWalletDoubleTapPowerEnabled;
+
+    /** Whether flashlight double tap power button gesture is currently enabled. */
+    private boolean mFlashlightDoubleTapPowerEnabled;
+
+    /** Whether custom app double tap power button gesture is currently enabled. */
+    private boolean mCustomAppDoubleTapPowerEnabled;
+
+    /** Package name of custom app to launch on double tap power button gesture. */
+    private String mCustomAppPackageName;
 
     /**
      * Whether emergency gesture is currently enabled
@@ -281,6 +304,8 @@ public class GestureLauncherService extends SystemService {
             updateCameraDoubleTapPowerEnabled();
             if (launchWalletOptionOnPowerDoubleTap()) {
                 updateWalletDoubleTapPowerEnabled();
+                updateFlashlightDoubleTapPowerEnabled();
+                updateCustomAppDoubleTapPowerEnabled();
             }
             updateEmergencyGestureEnabled();
             updateEmergencyGesturePowerButtonCooldownPeriodMs();
@@ -303,6 +328,10 @@ public class GestureLauncherService extends SystemService {
             mContext.getContentResolver().registerContentObserver(
                     Settings.Secure.getUriFor(
                             Settings.Secure.DOUBLE_TAP_POWER_BUTTON_GESTURE),
+                    false, mSettingObserver, mUserId);
+            mContext.getContentResolver().registerContentObserver(
+                    Settings.Secure.getUriFor(
+                            Settings.Secure.DOUBLE_TAP_POWER_BUTTON_GESTURE_CUSTOM_APP),
                     false, mSettingObserver, mUserId);
         }
         mContext.getContentResolver().registerContentObserver(
@@ -352,6 +381,24 @@ public class GestureLauncherService extends SystemService {
         boolean enabled = isWalletDoubleTapPowerSettingEnabled(mContext, mUserId);
         synchronized (this) {
             mWalletDoubleTapPowerEnabled = enabled;
+        }
+    }
+
+    @VisibleForTesting
+    void updateFlashlightDoubleTapPowerEnabled() {
+        boolean enabled = isFlashlightDoubleTapPowerSettingEnabled(mContext, mUserId);
+        synchronized (this) {
+            mFlashlightDoubleTapPowerEnabled = enabled;
+        }
+    }
+
+    @VisibleForTesting
+    void updateCustomAppDoubleTapPowerEnabled() {
+        boolean enabled = isCustomAppDoubleTapPowerSettingEnabled(mContext, mUserId);
+        String pkg = getCustomAppDoubleTapPowerPackage(mContext, mUserId);
+        synchronized (this) {
+            mCustomAppDoubleTapPowerEnabled = enabled;
+            mCustomAppPackageName = pkg;
         }
     }
 
@@ -518,6 +565,39 @@ public class GestureLauncherService extends SystemService {
                 == LAUNCH_WALLET_ON_DOUBLE_TAP_POWER;
     }
 
+    /** Checks if flashlight should be toggled on double tap of the power button. */
+    public static boolean isFlashlightDoubleTapPowerSettingEnabled(Context context, int userId) {
+        if (!launchWalletOptionOnPowerDoubleTap()) {
+            return false;
+        }
+
+        return getDoubleTapPowerGestureMode(context.getResources())
+                == DOUBLE_TAP_POWER_MULTI_TARGET_MODE
+                && isMultiTargetDoubleTapPowerGestureSettingEnabled(context, userId)
+                && getDoubleTapPowerGestureAction(context, userId)
+                == TOGGLE_FLASHLIGHT_ON_DOUBLE_TAP_POWER;
+    }
+
+    /** Checks if a custom app should be launched on double tap of the power button. */
+    public static boolean isCustomAppDoubleTapPowerSettingEnabled(Context context, int userId) {
+        if (!launchWalletOptionOnPowerDoubleTap()) {
+            return false;
+        }
+
+        return getDoubleTapPowerGestureMode(context.getResources())
+                == DOUBLE_TAP_POWER_MULTI_TARGET_MODE
+                && isMultiTargetDoubleTapPowerGestureSettingEnabled(context, userId)
+                && getDoubleTapPowerGestureAction(context, userId)
+                == LAUNCH_CUSTOM_APP_ON_DOUBLE_TAP_POWER;
+    }
+
+    private static String getCustomAppDoubleTapPowerPackage(Context context, int userId) {
+        return Settings.Secure.getStringForUser(
+                context.getContentResolver(),
+                Settings.Secure.DOUBLE_TAP_POWER_BUTTON_GESTURE_CUSTOM_APP,
+                userId);
+    }
+
     public static boolean isCameraLiftTriggerSettingEnabled(Context context, int userId) {
         return isCameraLiftTriggerEnabled(context.getResources())
                 && (Settings.Secure.getIntForUser(context.getContentResolver(),
@@ -668,8 +748,11 @@ public class GestureLauncherService extends SystemService {
         }
         boolean launchCamera = false;
         boolean launchWallet = false;
+        boolean toggleFlashlight = false;
+        boolean launchCustomApp = false;
         boolean launchEmergencyGesture = false;
         boolean intercept = false;
+        String customAppPackage = null;
         long powerTapInterval;
         synchronized (this) {
             powerTapInterval = event.getEventTime() - mLastPowerDown;
@@ -734,6 +817,20 @@ public class GestureLauncherService extends SystemService {
                     && mPowerButtonConsecutiveTaps == DOUBLE_POWER_TAP_COUNT_THRESHOLD) {
                 launchWallet = true;
                 intercept = interactive;
+            } else if (launchWalletOptionOnPowerDoubleTap()
+                    && mFlashlightDoubleTapPowerEnabled
+                    && powerTapInterval < POWER_DOUBLE_TAP_MAX_TIME_MS
+                    && mPowerButtonConsecutiveTaps == DOUBLE_POWER_TAP_COUNT_THRESHOLD) {
+                toggleFlashlight = true;
+                intercept = interactive;
+            } else if (launchWalletOptionOnPowerDoubleTap()
+                    && mCustomAppDoubleTapPowerEnabled
+                    && !TextUtils.isEmpty(mCustomAppPackageName)
+                    && powerTapInterval < POWER_DOUBLE_TAP_MAX_TIME_MS
+                    && mPowerButtonConsecutiveTaps == DOUBLE_POWER_TAP_COUNT_THRESHOLD) {
+                launchCustomApp = true;
+                customAppPackage = mCustomAppPackageName;
+                intercept = interactive;
             }
         }
         if (mPowerButtonConsecutiveTaps > 1 || mPowerButtonSlowConsecutiveTaps > 1) {
@@ -760,6 +857,14 @@ public class GestureLauncherService extends SystemService {
             if (launchWallet) {
                 mUiEventLogger.log(GestureLauncherEvent.GESTURE_WALLET_DOUBLE_TAP_POWER);
             }
+        } else if (toggleFlashlight) {
+            Slog.i(TAG, "Power button double tap gesture detected, toggling flashlight. Interval="
+                    + powerTapInterval + "ms");
+            toggleFlashlight = handleFlashlightGesture();
+        } else if (launchCustomApp) {
+            Slog.i(TAG, "Power button double tap gesture detected, launching custom app "
+                    + customAppPackage + ". Interval=" + powerTapInterval + "ms");
+            launchCustomApp = handleCustomAppGesture(customAppPackage);
         } else if (launchEmergencyGesture) {
             Slog.i(TAG, "Emergency gesture detected, launching.");
             launchEmergencyGesture = handleEmergencyGesture();
@@ -775,7 +880,8 @@ public class GestureLauncherService extends SystemService {
                 mPowerButtonSlowConsecutiveTaps);
         mMetricsLogger.histogram("power_double_tap_interval", (int) powerTapInterval);
 
-        outLaunched.value = launchCamera || launchEmergencyGesture || launchWallet;
+        outLaunched.value = launchCamera || launchEmergencyGesture || launchWallet
+                || toggleFlashlight || launchCustomApp;
         // Intercept power key event if the press is part of a gesture (camera, eGesture) and the
         // user has completed setup.
         return intercept && isUserSetupComplete();
@@ -903,6 +1009,125 @@ public class GestureLauncherService extends SystemService {
         }
     }
 
+    @VisibleForTesting
+    boolean handleFlashlightGesture() {
+        Trace.traceBegin(Trace.TRACE_TAG_ACTIVITY_MANAGER,
+                "GestureLauncher:handleFlashlightGesture");
+        try {
+            if (!isUserSetupComplete()) {
+                if (DBG) {
+                    Slog.d(TAG, "userSetupComplete = false, ignoring flashlight gesture.");
+                }
+                return false;
+            }
+            IStatusBarService service = IStatusBarService.Stub.asInterface(
+                    ServiceManager.getService(Context.STATUS_BAR_SERVICE));
+            if (service == null) {
+                Slog.w(TAG, "StatusBarService is not available, ignoring flashlight gesture.");
+                return false;
+            }
+            try {
+                service.toggleCameraFlash();
+                return true;
+            } catch (RemoteException e) {
+                Slog.e(TAG, "Unable to toggle camera flash:", e);
+                return false;
+            }
+        } finally {
+            Trace.traceEnd(Trace.TRACE_TAG_ACTIVITY_MANAGER);
+        }
+    }
+
+    @VisibleForTesting
+    boolean handleCustomAppGesture(String packageName) {
+        Trace.traceBegin(Trace.TRACE_TAG_ACTIVITY_MANAGER,
+                "GestureLauncher:handleCustomAppGesture");
+        try {
+            if (!isUserSetupComplete() || TextUtils.isEmpty(packageName)) {
+                return false;
+            }
+            final UserHandle userHandle = UserHandle.of(mUserId);
+            final Intent launchIntent;
+            try {
+                Context userContext = mContext.createContextAsUser(userHandle, 0);
+                launchIntent = userContext.getPackageManager()
+                        .getLaunchIntentForPackage(packageName);
+            } catch (Exception e) {
+                Slog.e(TAG, "Failed to resolve launch intent for " + packageName, e);
+                return false;
+            }
+            if (launchIntent == null) {
+                Slog.w(TAG, "No launch intent found for custom app package: " + packageName);
+                return false;
+            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+
+            if (mWakeLock != null) {
+                mWakeLock.acquire(500L);
+            }
+
+            mContext.getMainExecutor().execute(() -> {
+                if (mPowerManager != null && !mPowerManager.isInteractive()) {
+                    final long wakeToken = Binder.clearCallingIdentity();
+                    try {
+                        mPowerManager.wakeUp(
+                                SystemClock.uptimeMillis(),
+                                PowerManager.WAKE_REASON_POWER_BUTTON,
+                                "GestureLauncherService:customApp");
+                    } finally {
+                        Binder.restoreCallingIdentity(wakeToken);
+                    }
+                }
+                if (mWindowManagerInternal != null
+                        && (mWindowManagerInternal.isKeyguardLocked()
+                                || mWindowManagerInternal.isKeyguardShowing())) {
+                    try {
+                        WindowManagerGlobal.getWindowManagerService().dismissKeyguard(
+                                new IKeyguardDismissCallback.Stub() {
+                                    @Override
+                                    public void onDismissError() {
+                                        Slog.w(TAG, "Keyguard dismiss error for custom app launch");
+                                    }
+
+                                    @Override
+                                    public void onDismissSucceeded() {
+                                        mContext.getMainExecutor().execute(() ->
+                                                startCustomAppActivity(launchIntent, userHandle));
+                                    }
+
+                                    @Override
+                                    public void onDismissCancelled() {
+                                        // User cancelled unlock; do not launch.
+                                    }
+                                }, null);
+                        return;
+                    } catch (RemoteException e) {
+                        Slog.e(TAG, "Failed to dismiss keyguard for custom app launch", e);
+                    }
+                }
+                startCustomAppActivity(launchIntent, userHandle);
+            });
+            return true;
+        } finally {
+            Trace.traceEnd(Trace.TRACE_TAG_ACTIVITY_MANAGER);
+        }
+    }
+
+    private void startCustomAppActivity(Intent launchIntent, UserHandle userHandle) {
+        final long token = Binder.clearCallingIdentity();
+        try {
+            final Bundle options = ActivityOptions.makeBasic()
+                    .setLaunchDisplayId(Display.DEFAULT_DISPLAY)
+                    .toBundle();
+            mContext.startActivityAsUser(launchIntent, options, userHandle);
+        } catch (Exception e) {
+            Slog.e(TAG, "Failed to start custom app activity: " + launchIntent, e);
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
     /**
      * @return true if emergency gesture UI was launched, false otherwise.
      */
@@ -951,6 +1176,8 @@ public class GestureLauncherService extends SystemService {
                 updateCameraDoubleTapPowerEnabled();
                 if (launchWalletOptionOnPowerDoubleTap()) {
                     updateWalletDoubleTapPowerEnabled();
+                    updateFlashlightDoubleTapPowerEnabled();
+                    updateCustomAppDoubleTapPowerEnabled();
                 }
                 updateEmergencyGestureEnabled();
                 updateEmergencyGesturePowerButtonCooldownPeriodMs();
@@ -965,6 +1192,8 @@ public class GestureLauncherService extends SystemService {
                 updateCameraDoubleTapPowerEnabled();
                 if (launchWalletOptionOnPowerDoubleTap()) {
                     updateWalletDoubleTapPowerEnabled();
+                    updateFlashlightDoubleTapPowerEnabled();
+                    updateCustomAppDoubleTapPowerEnabled();
                 }
                 updateEmergencyGestureEnabled();
                 updateEmergencyGesturePowerButtonCooldownPeriodMs();

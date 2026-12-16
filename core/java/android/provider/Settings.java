@@ -12306,11 +12306,21 @@ public final class Settings {
          * Double tap power button gesture behavior.
          * 0 = Camera launch
          * 1 = Wallet launch
+         * 2 = Flashlight toggle
+         * 3 = Custom app launch
          * @hide
          */
         @Readable
         public static final String DOUBLE_TAP_POWER_BUTTON_GESTURE =
                 "double_tap_power_button_gesture";
+
+        /**
+         * Package name of the custom app to launch on double tap of the power button.
+         * @hide
+         */
+        @Readable
+        public static final String DOUBLE_TAP_POWER_BUTTON_GESTURE_CUSTOM_APP =
+                "double_tap_power_button_gesture_custom_app";
 
         /**
          * Whether the camera launch gesture to double tap the power button when the screen is off

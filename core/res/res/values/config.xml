@@ -4654,7 +4654,9 @@
     <integer name="config_doubleTapPowerGestureMode">2</integer>
     <!-- Default target action for double tap of the power button gesture in multi target mode.
          0: Launch camera
-         1: Launch wallet -->
+         1: Launch wallet
+         2: Toggle flashlight
+         3: Launch custom app -->
     <integer name="config_doubleTapPowerGestureMultiTargetDefaultAction">0</integer>
 
     <!-- Allow the gesture to quick tap the power button multiple times to start the emergency sos
