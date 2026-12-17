@@ -14,6 +14,8 @@
 
 package com.android.systemui.statusbar.disableflags.data.repository
 
+import android.app.StatusBarManager
+import android.provider.Settings
 import com.android.systemui.display.dagger.SystemUIDisplaySubcomponent.DisplayAware
 import com.android.systemui.display.dagger.SystemUIDisplaySubcomponent.PerDisplaySingleton
 import com.android.systemui.log.LogBuffer
@@ -21,15 +23,20 @@ import com.android.systemui.log.dagger.DisableFlagsRepositoryLog
 import com.android.systemui.statusbar.CommandQueue
 import com.android.systemui.statusbar.disableflags.DisableFlagsLogger
 import com.android.systemui.statusbar.disableflags.shared.model.DisableFlagsModel
+import com.android.systemui.statusbar.policy.KeyguardStateController
 import com.android.systemui.statusbar.policy.RemoteInputQuickSettingsDisabler
+import com.android.systemui.shared.settings.data.repository.SecureSettingsRepository
 import com.android.systemui.utils.coroutines.flow.conflatedCallbackFlow
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 
 /** Repository for the disable flags received from external systems. See [IStatusBar.disable]. */
@@ -52,8 +59,16 @@ constructor(
     remoteInputQuickSettingsDisabler: RemoteInputQuickSettingsDisabler,
     @DisableFlagsRepositoryLog private val logBuffer: LogBuffer,
     private val disableFlagsLogger: DisableFlagsLogger,
+    keyguardStateController: KeyguardStateController,
+    secureSettingsRepository: SecureSettingsRepository,
 ) : DisableFlagsRepository {
-    override val disableFlags: StateFlow<DisableFlagsModel> =
+    private data class RawDisableFlags(
+        val state1: Int = 0,
+        val state2: Int = 0,
+        val animate: Boolean = false,
+    )
+
+    private val rawDisableFlags: Flow<RawDisableFlags> =
         conflatedCallbackFlow {
                 val callback =
                     object : CommandQueue.Callbacks {
@@ -67,7 +82,7 @@ constructor(
                                 return
                             }
                             trySend(
-                                DisableFlagsModel(
+                                RawDisableFlags(
                                     state1,
                                     // Ideally, [RemoteInputQuickSettingsDisabler] should instead
                                     // expose a flow that gets `combine`d with this [disableFlags]
@@ -83,8 +98,48 @@ constructor(
                 commandQueue.addCallback(callback)
                 awaitClose { commandQueue.removeCallback(callback) }
             }
+            .onStart { emit(RawDisableFlags()) }
+
+    private val isSecureLockscreenQsDisabled: Flow<Boolean> =
+        combine(
+            secureSettingsRepository.boolSetting(
+                Settings.Secure.SECURE_LOCKSCREEN_QS_DISABLED,
+                defaultValue = false,
+            ),
+            conflatedCallbackFlow {
+                val callback =
+                    object : KeyguardStateController.Callback {
+                        override fun onKeyguardShowingChanged() {
+                            trySend(isOnSecureLockscreen(keyguardStateController))
+                        }
+
+                        override fun onUnlockedChanged() {
+                            trySend(isOnSecureLockscreen(keyguardStateController))
+                        }
+                    }
+                keyguardStateController.addCallback(callback)
+                trySend(isOnSecureLockscreen(keyguardStateController))
+                awaitClose { keyguardStateController.removeCallback(callback) }
+            },
+        ) { settingEnabled, onSecureLockscreen ->
+            settingEnabled && onSecureLockscreen
+        }
+
+    override val disableFlags: StateFlow<DisableFlagsModel> =
+        combine(rawDisableFlags, isSecureLockscreenQsDisabled) { raw, qsDisabled ->
+                val state2 =
+                    if (qsDisabled) {
+                        raw.state2 or StatusBarManager.DISABLE2_QUICK_SETTINGS
+                    } else {
+                        raw.state2
+                    }
+                DisableFlagsModel(raw.state1, state2, raw.animate)
+            }
             .distinctUntilChanged()
             .onEach { it.logChange(logBuffer, disableFlagsLogger) }
             // Use Eagerly because we always need to know about disable flags
             .stateIn(scope, SharingStarted.Eagerly, DisableFlagsRepository.DISABLE_FLAGS_DEFAULT)
+
+    private fun isOnSecureLockscreen(controller: KeyguardStateController): Boolean =
+        controller.isShowing && controller.isMethodSecure && !controller.isUnlocked
 }
