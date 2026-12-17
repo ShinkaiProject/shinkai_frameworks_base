@@ -12332,6 +12332,15 @@ public final class Settings {
                 "secure_lockscreen_qs_disabled";
 
         /**
+         * Whether Pocket Mode (accidental touch prevention on lock screen) is enabled.
+         * 0 = disabled (default), 1 = enabled.
+         * @hide
+         */
+        @Readable
+        public static final String POCKET_MODE_ENABLED =
+                "pocket_mode_enabled";
+
+        /**
          * Whether the camera launch gesture to double tap the power button when the screen is off
          * should be disabled.
          *

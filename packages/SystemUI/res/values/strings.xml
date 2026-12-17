@@ -5062,4 +5062,9 @@
     <!-- Accessibility label for the thumbs down button on attribution dialog. [CHAR_LIMIT=NONE] -->
     <string name="ace_attribution_thumbs_down_button_accessibility_description">Thumbs down feedback button</string>
 
+    <!-- Pocket mode overlay strings -->
+    <string name="pocket_mode_title">Pocket mode</string>
+    <string name="pocket_mode_subtitle">Don’t cover the top of the screen</string>
+    <string name="pocket_mode_dismiss_hint">Press and hold Volume Up to dismiss</string>
+
 </resources>
