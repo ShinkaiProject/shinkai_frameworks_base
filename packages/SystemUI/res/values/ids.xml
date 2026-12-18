@@ -68,6 +68,7 @@
     <item type="id" name="absolute_x_animator_tag"/>
     <item type="id" name="absolute_x_animator_start_tag"/>
     <item type="id" name="absolute_x_animator_end_tag"/>
+    <item type="id" name="ambient_indication_container"/>
     <item type="id" name="absolute_x_current_value"/>
 
     <item type="id" name="absolute_y_animator_tag"/>

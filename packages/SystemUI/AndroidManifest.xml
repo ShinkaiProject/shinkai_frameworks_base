@@ -216,6 +216,10 @@
     <permission android:name="com.android.systemui.permission.SCREEN_RECORDING"
             android:protectionLevel="signature" />
 
+    <!-- Permission for Now Playing / Ambient Indication broadcasts -->
+    <permission android:name="com.google.android.ambientindication.permission.AMBIENT_INDICATION"
+            android:protectionLevel="signature|privileged|development" />
+
     <!-- Adding Quick Settings tiles -->
     <uses-permission android:name="android.permission.BIND_QUICK_SETTINGS_TILE" />
 

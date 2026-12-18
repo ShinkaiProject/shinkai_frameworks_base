@@ -60,6 +60,8 @@ import com.android.systemui.temporarydisplay.chipbar.ChipbarCoordinator
 import com.android.systemui.usb.StorageNotification
 import com.android.systemui.util.NotificationChannels
 import com.android.systemui.wmshell.WMShell
+import com.google.android.systemui.ambientmusic.AmbientIndicationService
+import com.google.android.systemui.ambientmusic.NowPlayingController
 import com.google.android.systemui.smartspace.KeyguardSmartspaceStartable
 import com.axion.applocker.AxAppLockerHelper
 import dagger.Binds
@@ -308,6 +310,16 @@ abstract class SystemUICoreStartableModule {
     @IntoMap
     @ClassKey(PocketModeController::class)
     abstract fun bindPocketModeController(impl: PocketModeController): CoreStartable
+
+    @Binds
+    @IntoMap
+    @ClassKey(AmbientIndicationService::class)
+    abstract fun bindAmbientIndicationService(impl: AmbientIndicationService): CoreStartable
+
+    @Binds
+    @IntoMap
+    @ClassKey(NowPlayingController::class)
+    abstract fun bindNowPlayingController(impl: NowPlayingController): CoreStartable
 
     /** Inject into DreamOverlay. */
     @Binds

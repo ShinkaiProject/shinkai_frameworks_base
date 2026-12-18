@@ -12341,6 +12341,50 @@ public final class Settings {
                 "pocket_mode_enabled";
 
         /**
+         * Whether built-in Now Playing song recognition is enabled.
+         * 0 = disabled (default), 1 = enabled.
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_ENABLED =
+                "now_playing_enabled";
+
+        /**
+         * Whether built-in Now Playing automatically identifies songs when waking on lock screen.
+         * 0 = disabled (default), 1 = enabled.
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_AUTO_DETECT =
+                "now_playing_auto_detect";
+
+        /**
+         * Whether to show an on-demand identify song button on the lock screen.
+         * 0 = hidden, 1 = shown (default).
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_LOCKSCREEN_BUTTON =
+                "now_playing_lockscreen_button";
+
+        /**
+         * JSON array storing recent Now Playing identified song history.
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_HISTORY =
+                "now_playing_history";
+
+        /**
+         * Preferred music service key for opening Now Playing songs
+         * (e.g. "spotify", "ytmusic", "applemusic", "youtube", or "" for default/ask).
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_MUSIC_APP =
+                "now_playing_music_app";
+
+        /**
          * Whether the camera launch gesture to double tap the power button when the screen is off
          * should be disabled.
          *
