@@ -62,7 +62,7 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
         val density = resources.displayMetrics.density
         fun dp(value: Int): Int = Math.round(value * density)
 
-        setPadding(dp(24), dp(6), dp(24), dp(10))
+        setPadding(dp(24), dp(12), dp(24), dp(0))
 
         iconView =
             ImageView(context).apply {
