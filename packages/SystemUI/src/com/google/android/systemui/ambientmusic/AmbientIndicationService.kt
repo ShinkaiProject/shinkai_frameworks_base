@@ -110,14 +110,16 @@ constructor(
             return
         }
 
+        val (title, subtitle) = parseTrackText(text!!, iconOverride)
         repository.setState(
             AmbientIndicationState(
-                text = text!!,
+                text = title,
+                subtitle = subtitle,
                 openIntent = openIntent,
                 favoritingIntent = favoritingIntent,
                 iconOverride = iconOverride,
                 skipUnlock = skipUnlock,
-                iconDescription = iconDescription,
+                iconDescription = iconDescription ?: text.toString(),
             )
         )
 
@@ -134,6 +136,33 @@ constructor(
         }
         mainHandler.removeCallbacks(hideRunnable)
         repository.clear()
+    }
+
+    private fun parseTrackText(
+        rawText: CharSequence,
+        iconOverride: Int,
+    ): Pair<CharSequence, CharSequence?> {
+        val textStr = rawText.toString()
+        val newlineIndex = textStr.indexOf('\n')
+        if (newlineIndex > 0 && newlineIndex < textStr.lastIndex) {
+            val title = textStr.substring(0, newlineIndex).trim()
+            val artist = textStr.substring(newlineIndex + 1).trim()
+            if (title.isNotEmpty() && artist.isNotEmpty()) {
+                return title to artist
+            }
+        }
+        if (iconOverride != ICON_OVERRIDE_SEARCH) {
+            val sep = " by "
+            val sepIndex = textStr.lastIndexOf(sep)
+            if (sepIndex > 0 && sepIndex + sep.length < textStr.length) {
+                val title = textStr.substring(0, sepIndex).trim()
+                val artist = textStr.substring(sepIndex + sep.length).trim()
+                if (title.isNotEmpty() && artist.isNotEmpty()) {
+                    return title to artist
+                }
+            }
+        }
+        return rawText to null
     }
 
     companion object {

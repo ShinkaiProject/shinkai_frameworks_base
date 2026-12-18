@@ -42,8 +42,13 @@ class AmbientIndicationContainer
 constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(context, attrs) {
 
     private val iconView: ImageView
-    private val textView: TextView
+    private val titleView: TextView
+    private val subtitleView: TextView
     private val favoriteView: ImageView
+
+    private val titleTypeface = Typeface.create("sans-serif", Typeface.BOLD)
+    private val promptTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val subtitleTypeface = Typeface.create("sans-serif", Typeface.NORMAL)
 
     private var currentState: AmbientIndicationState? = null
     private var activityStarter: ActivityStarter? = null
@@ -57,7 +62,7 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
         val density = resources.displayMetrics.density
         fun dp(value: Int): Int = Math.round(value * density)
 
-        setPadding(dp(24), dp(4), dp(24), dp(8))
+        setPadding(dp(24), dp(6), dp(24), dp(10))
 
         iconView =
             ImageView(context).apply {
@@ -66,27 +71,64 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
             }
         addView(
             iconView,
-            LayoutParams(dp(18), dp(18)).apply {
-                marginEnd = dp(8)
+            LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(12)
                 gravity = Gravity.CENTER_VERTICAL
             },
         )
 
-        textView =
+        val textContainer =
+            LinearLayout(context).apply {
+                orientation = VERTICAL
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            }
+
+        titleView =
             TextView(context).apply {
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = titleTypeface
                 maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MARQUEE
-                marqueeRepeatLimit = -1
                 isSingleLine = true
-                isSelected = true
-                gravity = Gravity.CENTER_VERTICAL
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = dp(240)
+                includeFontPadding = false
+                gravity = Gravity.START
                 setShadowLayer(2f, 0f, 1f, Color.argb(128, 0, 0, 0))
             }
+        textContainer.addView(
+            titleView,
+            LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        subtitleView =
+            TextView(context).apply {
+                setTextColor(Color.argb(230, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = subtitleTypeface
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = dp(240)
+                includeFontPadding = false
+                gravity = Gravity.START
+                visibility = View.GONE
+                setShadowLayer(2f, 0f, 1f, Color.argb(128, 0, 0, 0))
+            }
+        textContainer.addView(
+            subtitleView,
+            LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+                .apply { topMargin = dp(2) },
+        )
+
         addView(
-            textView,
+            textContainer,
             LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -132,8 +174,16 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
             return
         }
 
-        textView.text = state.text
-        textView.isSelected = true
+        titleView.text = state.text
+        val hasSubtitle = !state.subtitle.isNullOrBlank()
+        if (hasSubtitle) {
+            titleView.typeface = titleTypeface
+            subtitleView.text = state.subtitle
+            subtitleView.visibility = View.VISIBLE
+        } else {
+            titleView.typeface = promptTypeface
+            subtitleView.visibility = View.GONE
+        }
         contentDescription = state.iconDescription ?: state.text
 
         val iconRes =

@@ -206,7 +206,8 @@ constructor(
                         )
                     repository.setState(
                         AmbientIndicationState(
-                            text = label,
+                            text = song.title,
+                            subtitle = song.artist.takeIf { it.isNotBlank() },
                             openIntent = openPendingIntent,
                             favoritingIntent = null,
                             iconOverride = AmbientIndicationService.ICON_OVERRIDE_NONE,

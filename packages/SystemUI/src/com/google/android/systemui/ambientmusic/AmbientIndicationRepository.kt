@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Current state of the Pixel Now Playing / Ambient Indication shown on the lock screen / AOD. */
 data class AmbientIndicationState(
     val text: CharSequence,
+    val subtitle: CharSequence? = null,
     val openIntent: PendingIntent?,
     val favoritingIntent: PendingIntent?,
     val iconOverride: Int,
