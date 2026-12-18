@@ -18,6 +18,8 @@
 package com.android.systemui.keyguard.ui.view.layout.sections
 
 import com.android.systemui.keyguard.shared.model.KeyguardSection
+import com.google.android.systemui.ambientmusic.AmbientIndicationSection
+import dagger.Binds
 import dagger.BindsOptionalOf
 import dagger.Module
 import javax.inject.Named
@@ -35,6 +37,12 @@ abstract class KeyguardSectionsModule {
     @BindsOptionalOf
     @Named(KEYGUARD_AMBIENT_INDICATION_AREA_SECTION)
     abstract fun defaultAmbientIndicationAreaSection(): KeyguardSection
+
+    @Binds
+    @Named(KEYGUARD_AMBIENT_INDICATION_AREA_SECTION)
+    abstract fun bindAmbientIndicationAreaSection(
+        section: AmbientIndicationSection
+    ): KeyguardSection
 
     @BindsOptionalOf
     @Named(KEYGUARD_BATTERY_CHARGING_SECTION)
