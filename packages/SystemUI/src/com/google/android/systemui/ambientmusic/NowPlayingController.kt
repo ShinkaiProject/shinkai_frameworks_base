@@ -242,7 +242,7 @@ constructor(
                 text = context.getString(R.string.now_playing_listening),
                 openIntent = null,
                 favoritingIntent = null,
-                iconOverride = AmbientIndicationService.ICON_OVERRIDE_SEARCH,
+                iconOverride = AmbientIndicationService.ICON_OVERRIDE_NONE,
                 skipUnlock = true,
                 iconDescription = context.getString(R.string.now_playing_listening),
             )
@@ -330,10 +330,10 @@ constructor(
         val prompt = context.getString(R.string.now_playing_tap_to_identify)
         repository.setState(
             AmbientIndicationState(
-                text = prompt,
+                text = "",
                 openIntent = createRecognizePendingIntent(),
                 favoritingIntent = null,
-                iconOverride = AmbientIndicationService.ICON_OVERRIDE_SEARCH,
+                iconOverride = AmbientIndicationService.ICON_OVERRIDE_NONE,
                 skipUnlock = true,
                 iconDescription = prompt,
             )

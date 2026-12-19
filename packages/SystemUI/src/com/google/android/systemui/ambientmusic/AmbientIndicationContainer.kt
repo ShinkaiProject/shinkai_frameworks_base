@@ -42,9 +42,11 @@ class AmbientIndicationContainer
 constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(context, attrs) {
 
     private val iconView: ImageView
+    private val textContainer: LinearLayout
     private val titleView: TextView
     private val subtitleView: TextView
     private val favoriteView: ImageView
+    private val iconMarginEndPx: Int
 
     private val titleTypeface = Typeface.create("sans-serif", Typeface.BOLD)
     private val promptTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -61,6 +63,7 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
 
         val density = resources.displayMetrics.density
         fun dp(value: Int): Int = Math.round(value * density)
+        iconMarginEndPx = dp(12)
 
         setPadding(dp(24), dp(12), dp(24), dp(0))
 
@@ -72,12 +75,12 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
         addView(
             iconView,
             LayoutParams(dp(22), dp(22)).apply {
-                marginEnd = dp(12)
+                marginEnd = iconMarginEndPx
                 gravity = Gravity.CENTER_VERTICAL
             },
         )
 
-        val textContainer =
+        textContainer =
             LinearLayout(context).apply {
                 orientation = VERTICAL
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -174,15 +177,30 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
             return
         }
 
-        titleView.text = state.text
+        val hasText = state.text.isNotBlank()
         val hasSubtitle = !state.subtitle.isNullOrBlank()
-        if (hasSubtitle) {
-            titleView.typeface = titleTypeface
-            subtitleView.text = state.subtitle
-            subtitleView.visibility = View.VISIBLE
+        val iconLp = iconView.layoutParams as LayoutParams
+        if (hasText) {
+            textContainer.visibility = View.VISIBLE
+            titleView.text = state.text
+            if (hasSubtitle) {
+                titleView.typeface = titleTypeface
+                subtitleView.text = state.subtitle
+                subtitleView.visibility = View.VISIBLE
+            } else {
+                titleView.typeface = promptTypeface
+                subtitleView.visibility = View.GONE
+            }
+            if (iconLp.marginEnd != iconMarginEndPx) {
+                iconLp.marginEnd = iconMarginEndPx
+                iconView.layoutParams = iconLp
+            }
         } else {
-            titleView.typeface = promptTypeface
-            subtitleView.visibility = View.GONE
+            textContainer.visibility = View.GONE
+            if (iconLp.marginEnd != 0) {
+                iconLp.marginEnd = 0
+                iconView.layoutParams = iconLp
+            }
         }
         contentDescription = state.iconDescription ?: state.text
 
