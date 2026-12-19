@@ -83,9 +83,50 @@ constructor(
     private val recognizeReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
-                if (intent.action == ACTION_RECOGNIZE) {
-                    if (enabled) {
-                        triggerRecognition(isAuto = false)
+                when (intent.action) {
+                    ACTION_RECOGNIZE -> {
+                        if (enabled) {
+                            triggerRecognition(isAuto = false)
+                        }
+                    }
+                    ACTION_UPDATE_SETTINGS -> {
+                        val resolver = context.contentResolver
+                        if (intent.hasExtra(EXTRA_SETTING_ENABLED)) {
+                            val v = intent.getBooleanExtra(EXTRA_SETTING_ENABLED, true)
+                            Settings.Secure.putIntForUser(
+                                resolver,
+                                Settings.Secure.NOW_PLAYING_ENABLED,
+                                if (v) 1 else 0,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
+                        if (intent.hasExtra(EXTRA_SETTING_LOCKSCREEN_BUTTON)) {
+                            val v = intent.getBooleanExtra(EXTRA_SETTING_LOCKSCREEN_BUTTON, true)
+                            Settings.Secure.putIntForUser(
+                                resolver,
+                                Settings.Secure.NOW_PLAYING_LOCKSCREEN_BUTTON,
+                                if (v) 1 else 0,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
+                        if (intent.hasExtra(EXTRA_SETTING_AUTO_DETECT)) {
+                            val v = intent.getBooleanExtra(EXTRA_SETTING_AUTO_DETECT, false)
+                            Settings.Secure.putIntForUser(
+                                resolver,
+                                Settings.Secure.NOW_PLAYING_AUTO_DETECT,
+                                if (v) 1 else 0,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
+                        if (intent.hasExtra(EXTRA_SETTING_MUSIC_APP)) {
+                            val app = intent.getStringExtra(EXTRA_SETTING_MUSIC_APP).orEmpty()
+                            Settings.Secure.putStringForUser(
+                                resolver,
+                                Settings.Secure.NOW_PLAYING_MUSIC_APP,
+                                app,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
                     }
                 }
             }
@@ -111,7 +152,11 @@ constructor(
         }
 
     override fun start() {
-        val filter = IntentFilter(ACTION_RECOGNIZE)
+        val filter =
+            IntentFilter().apply {
+                addAction(ACTION_RECOGNIZE)
+                addAction(ACTION_UPDATE_SETTINGS)
+            }
         context.registerReceiverAsUser(
             recognizeReceiver,
             UserHandle.ALL,
@@ -428,7 +473,13 @@ constructor(
     companion object {
         private const val TAG = "NowPlayingController"
         const val ACTION_RECOGNIZE = "com.android.systemui.nowplaying.ACTION_RECOGNIZE"
+        const val ACTION_UPDATE_SETTINGS = "com.android.systemui.nowplaying.ACTION_UPDATE_SETTINGS"
         const val ACTION_STATE_CHANGED = "com.android.systemui.nowplaying.ACTION_STATE_CHANGED"
+
+        const val EXTRA_SETTING_ENABLED = "enabled"
+        const val EXTRA_SETTING_LOCKSCREEN_BUTTON = "lockscreen_button"
+        const val EXTRA_SETTING_AUTO_DETECT = "auto_detect"
+        const val EXTRA_SETTING_MUSIC_APP = "music_app"
 
         const val EXTRA_STATE = "state"
         const val EXTRA_TITLE = "title"

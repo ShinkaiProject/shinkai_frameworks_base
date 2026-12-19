@@ -91,7 +91,7 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
                 maxLines = 1
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
-                maxWidth = dp(240)
+                maxWidth = dp(172)
                 includeFontPadding = false
                 gravity = Gravity.START
                 setShadowLayer(2f, 0f, 1f, Color.argb(128, 0, 0, 0))
@@ -112,7 +112,7 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
                 maxLines = 1
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
-                maxWidth = dp(240)
+                maxWidth = dp(172)
                 includeFontPadding = false
                 gravity = Gravity.START
                 visibility = View.GONE
