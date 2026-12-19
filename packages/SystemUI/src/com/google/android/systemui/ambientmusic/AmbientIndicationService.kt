@@ -51,8 +51,8 @@ constructor(
         object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
-                    ACTION_SHOW -> handleShow(intent)
-                    ACTION_HIDE -> handleHide(intent)
+                    ACTION_SHOW, ACTION_PIXEL_NOW_PLAYING_SHOW -> handleShow(intent)
+                    ACTION_HIDE, ACTION_PIXEL_NOW_PLAYING_HIDE -> handleHide(intent)
                     Intent.ACTION_USER_SWITCHED -> {
                         mainHandler.removeCallbacks(hideRunnable)
                         repository.clear()
@@ -72,6 +72,20 @@ constructor(
             UserHandle.ALL,
             indicationFilter,
             PERMISSION_AMBIENT_INDICATION,
+            mainHandler,
+            Context.RECEIVER_EXPORTED,
+        )
+
+        val pixelAppFilter =
+            IntentFilter().apply {
+                addAction(ACTION_PIXEL_NOW_PLAYING_SHOW)
+                addAction(ACTION_PIXEL_NOW_PLAYING_HIDE)
+            }
+        context.registerReceiverAsUser(
+            receiver,
+            UserHandle.ALL,
+            pixelAppFilter,
+            null,
             mainHandler,
             Context.RECEIVER_EXPORTED,
         )
@@ -174,6 +188,10 @@ constructor(
             "com.google.android.ambientindication.action.AMBIENT_INDICATION_SHOW"
         const val ACTION_HIDE =
             "com.google.android.ambientindication.action.AMBIENT_INDICATION_HIDE"
+        const val ACTION_PIXEL_NOW_PLAYING_SHOW =
+            "com.google.android.apps.pixel.nowplaying.ACTION_AMBIENT_SHOW"
+        const val ACTION_PIXEL_NOW_PLAYING_HIDE =
+            "com.google.android.apps.pixel.nowplaying.ACTION_AMBIENT_HIDE"
 
         const val EXTRA_VERSION = "com.google.android.ambientindication.extra.VERSION"
         const val EXTRA_TEXT = "com.google.android.ambientindication.extra.TEXT"
