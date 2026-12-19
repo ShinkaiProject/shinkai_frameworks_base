@@ -16,6 +16,7 @@
 
 package com.google.android.systemui.ambientmusic
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -23,6 +24,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Handler
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.UserHandle
 import android.provider.Settings
@@ -66,10 +68,15 @@ constructor(
 
     private val telecomManager: TelecomManager? =
         context.getSystemService(TelecomManager::class.java)
+    private val alarmManager: AlarmManager? =
+        context.getSystemService(AlarmManager::class.java)
+    private val powerManager: PowerManager? =
+        context.getSystemService(PowerManager::class.java)
 
     private var enabled = false
     private var autoDetect = false
     private var lockscreenButton = true
+    private var isSleeping = false
     private var lastAutoDetectElapsedMs = 0L
     private val recognizing = AtomicBoolean(false)
 
@@ -87,6 +94,14 @@ constructor(
                     ACTION_RECOGNIZE -> {
                         if (enabled) {
                             triggerRecognition(isAuto = false)
+                        }
+                    }
+                    ACTION_SCREEN_OFF_POLL -> {
+                        if (enabled && autoDetect && isSleeping && !isInCall()) {
+                            if (powerManager?.isPowerSaveMode != true) {
+                                triggerRecognition(isAuto = true, isScreenOff = true)
+                            }
+                            scheduleScreenOffPoll(SCREEN_OFF_POLL_INTERVAL_MS)
                         }
                     }
                     ACTION_UPDATE_SETTINGS -> {
@@ -135,6 +150,8 @@ constructor(
     private val wakefulnessObserver =
         object : WakefulnessLifecycle.Observer {
             override fun onFinishedWakingUp() {
+                isSleeping = false
+                cancelScreenOffPoll()
                 if (!enabled || !autoDetect || !keyguardStateController.isShowing || isInCall()) {
                     return
                 }
@@ -147,7 +164,11 @@ constructor(
             }
 
             override fun onStartedGoingToSleep() {
+                isSleeping = true
                 mainHandler.removeCallbacks(autoDetectRunnable)
+                if (enabled && autoDetect && !isInCall()) {
+                    scheduleScreenOffPoll(SCREEN_OFF_INITIAL_DELAY_MS)
+                }
             }
         }
 
@@ -155,6 +176,7 @@ constructor(
         val filter =
             IntentFilter().apply {
                 addAction(ACTION_RECOGNIZE)
+                addAction(ACTION_SCREEN_OFF_POLL)
                 addAction(ACTION_UPDATE_SETTINGS)
             }
         context.registerReceiverAsUser(
@@ -176,9 +198,13 @@ constructor(
                         if (!value) {
                             mainHandler.removeCallbacks(restoreIdleRunnable)
                             mainHandler.removeCallbacks(autoDetectRunnable)
+                            cancelScreenOffPoll()
                             repository.clear()
                         } else {
                             showIdleStateIfEnabled()
+                            if (isSleeping && autoDetect) {
+                                scheduleScreenOffPoll(SCREEN_OFF_INITIAL_DELAY_MS)
+                            }
                         }
                     }
                 }
@@ -198,6 +224,11 @@ constructor(
                                 1,
                                 UserHandle.USER_CURRENT,
                             )
+                        }
+                        if (!value) {
+                            cancelScreenOffPoll()
+                        } else if (isSleeping && enabled) {
+                            scheduleScreenOffPoll(SCREEN_OFF_INITIAL_DELAY_MS)
                         }
                         initialized = true
                     }
@@ -228,28 +259,53 @@ constructor(
         }
     }
 
-    fun triggerRecognition(isAuto: Boolean) {
+    fun triggerRecognition(isAuto: Boolean, isScreenOff: Boolean = false) {
         if (isInCall() || !recognizing.compareAndSet(false, true)) {
             return
         }
         if (isAuto) {
             lastAutoDetectElapsedMs = SystemClock.elapsedRealtime()
         }
-        mainHandler.removeCallbacks(restoreIdleRunnable)
-        broadcastState(STATE_LISTENING)
-        repository.setState(
-            AmbientIndicationState(
-                text = context.getString(R.string.now_playing_listening),
-                openIntent = null,
-                favoritingIntent = null,
-                iconOverride = AmbientIndicationService.ICON_OVERRIDE_NONE,
-                skipUnlock = true,
-                iconDescription = context.getString(R.string.now_playing_listening),
+        if (!isScreenOff) {
+            mainHandler.removeCallbacks(restoreIdleRunnable)
+            broadcastState(STATE_LISTENING)
+            repository.setState(
+                AmbientIndicationState(
+                    text = context.getString(R.string.now_playing_listening),
+                    openIntent = null,
+                    favoritingIntent = null,
+                    iconOverride = AmbientIndicationService.ICON_OVERRIDE_NONE,
+                    skipUnlock = true,
+                    iconDescription = context.getString(R.string.now_playing_listening),
+                )
             )
-        )
+        }
+
+        val wakeLock =
+            if (isScreenOff) {
+                try {
+                    powerManager
+                        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SystemUI:NowPlayingScreenOff")
+                        ?.apply {
+                            setReferenceCounted(false)
+                            acquire(WAKELOCK_TIMEOUT_MS)
+                        }
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
 
         scope.launch {
-            val song = withContext(Dispatchers.IO) { ShazamRecognizer.recordAndRecognize() }
+            val song =
+                try {
+                    withContext(Dispatchers.IO) { ShazamRecognizer.recordAndRecognize() }
+                } finally {
+                    try {
+                        if (wakeLock?.isHeld == true) wakeLock.release()
+                    } catch (_: Exception) {}
+                }
             recognizing.set(false)
             mainHandler.post {
                 if (!enabled) {
@@ -314,7 +370,7 @@ constructor(
                         )
                         mainHandler.removeCallbacks(restoreIdleRunnable)
                         mainHandler.postDelayed(restoreIdleRunnable, NO_MATCH_TTL_MS)
-                    } else {
+                    } else if (!isScreenOff) {
                         showIdleStateIfEnabled()
                     }
                 }
@@ -337,6 +393,36 @@ constructor(
                 skipUnlock = true,
                 iconDescription = prompt,
             )
+        )
+    }
+
+    private fun scheduleScreenOffPoll(delayMs: Long) {
+        val am = alarmManager ?: return
+        val triggerAt = SystemClock.elapsedRealtime() + delayMs
+        try {
+            am.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAt,
+                createScreenOffPollPendingIntent(),
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to schedule screen-off Now Playing poll", e)
+        }
+    }
+
+    private fun cancelScreenOffPoll() {
+        try {
+            alarmManager?.cancel(createScreenOffPollPendingIntent())
+        } catch (_: Exception) {}
+    }
+
+    private fun createScreenOffPollPendingIntent(): PendingIntent {
+        val intent = Intent(ACTION_SCREEN_OFF_POLL).setPackage(context.packageName)
+        return PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_SCREEN_OFF_POLL,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
@@ -519,6 +605,7 @@ constructor(
     companion object {
         private const val TAG = "NowPlayingController"
         const val ACTION_RECOGNIZE = "com.android.systemui.nowplaying.ACTION_RECOGNIZE"
+        const val ACTION_SCREEN_OFF_POLL = "com.android.systemui.nowplaying.ACTION_SCREEN_OFF_POLL"
         const val ACTION_UPDATE_SETTINGS = "com.android.systemui.nowplaying.ACTION_UPDATE_SETTINGS"
         const val ACTION_STATE_CHANGED = "com.android.systemui.nowplaying.ACTION_STATE_CHANGED"
 
@@ -543,10 +630,14 @@ constructor(
 
         private const val REQUEST_CODE_RECOGNIZE = 9101
         private const val REQUEST_CODE_OPEN_SONG = 9102
+        private const val REQUEST_CODE_SCREEN_OFF_POLL = 9103
         private const val RESULT_TTL_MS = 180_000L
         private const val NO_MATCH_TTL_MS = 3_500L
         private const val AUTO_DETECT_DELAY_MS = 800L
         private const val AUTO_DETECT_COOLDOWN_MS = 60_000L
+        private const val SCREEN_OFF_INITIAL_DELAY_MS = 20_000L
+        private const val SCREEN_OFF_POLL_INTERVAL_MS = 90_000L
+        private const val WAKELOCK_TIMEOUT_MS = 15_000L
         private const val MAX_HISTORY_ITEMS = 50
     }
 }
