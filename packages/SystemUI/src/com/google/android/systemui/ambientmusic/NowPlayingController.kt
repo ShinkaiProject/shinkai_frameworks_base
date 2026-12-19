@@ -169,7 +169,7 @@ constructor(
 
         scope.launch {
             secureSettingsRepository
-                .boolSetting(Settings.Secure.NOW_PLAYING_ENABLED, defaultValue = false)
+                .boolSetting(Settings.Secure.NOW_PLAYING_ENABLED, defaultValue = true)
                 .collect { value ->
                     mainHandler.post {
                         enabled = value
@@ -185,17 +185,41 @@ constructor(
         }
 
         scope.launch {
+            var initialized = false
             secureSettingsRepository
                 .boolSetting(Settings.Secure.NOW_PLAYING_AUTO_DETECT, defaultValue = false)
-                .collect { value -> mainHandler.post { autoDetect = value } }
+                .collect { value ->
+                    mainHandler.post {
+                        autoDetect = value
+                        if (initialized && value && !enabled) {
+                            Settings.Secure.putIntForUser(
+                                context.contentResolver,
+                                Settings.Secure.NOW_PLAYING_ENABLED,
+                                1,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
+                        initialized = true
+                    }
+                }
         }
 
         scope.launch {
+            var initialized = false
             secureSettingsRepository
                 .boolSetting(Settings.Secure.NOW_PLAYING_LOCKSCREEN_BUTTON, defaultValue = true)
                 .collect { value ->
                     mainHandler.post {
                         lockscreenButton = value
+                        if (initialized && value && !enabled) {
+                            Settings.Secure.putIntForUser(
+                                context.contentResolver,
+                                Settings.Secure.NOW_PLAYING_ENABLED,
+                                1,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
+                        initialized = true
                         if (!recognizing.get()) {
                             showIdleStateIfEnabled()
                         }
@@ -337,12 +361,26 @@ constructor(
 
     private fun buildOpenSongIntent(title: String, artist: String, fallbackUrl: String): Intent {
         val query = Uri.encode("$title $artist")
-        val preferred =
+        val rawPreferred =
             Settings.Secure.getStringForUser(
-                context.contentResolver,
-                Settings.Secure.NOW_PLAYING_MUSIC_APP,
-                UserHandle.USER_CURRENT,
-            )
+                    context.contentResolver,
+                    Settings.Secure.NOW_PLAYING_MUSIC_APP,
+                    UserHandle.USER_CURRENT,
+                )
+                .orEmpty()
+                .lowercase()
+        val preferred =
+            when {
+                rawPreferred.contains("spotify") -> "spotify"
+                rawPreferred.contains("ytmusic") || rawPreferred.contains("youtube.music") -> "ytmusic"
+                rawPreferred.contains("apple") -> "applemusic"
+                rawPreferred.contains("youtube") -> "youtube"
+                rawPreferred.isNotEmpty() -> rawPreferred
+                isPackageInstalled("com.spotify.music") -> "spotify"
+                isPackageInstalled("com.google.android.apps.youtube.music") -> "ytmusic"
+                isPackageInstalled("com.apple.android.music") -> "applemusic"
+                else -> ""
+            }
         val uri =
             when (preferred) {
                 "spotify" -> Uri.parse("https://open.spotify.com/search/$query")
@@ -364,6 +402,14 @@ constructor(
             }
         }
     }
+
+    private fun isPackageInstalled(packageName: String): Boolean =
+        try {
+            context.packageManager.getPackageInfo(packageName, 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
 
     private fun broadcastState(
         state: String,
