@@ -167,6 +167,7 @@ constructor(
             lastAutoDetectElapsedMs = SystemClock.elapsedRealtime()
         }
         mainHandler.removeCallbacks(restoreIdleRunnable)
+        broadcastState(STATE_LISTENING)
         repository.setState(
             AmbientIndicationState(
                 text = context.getString(R.string.now_playing_listening),
@@ -184,19 +185,18 @@ constructor(
             mainHandler.post {
                 if (!enabled) {
                     repository.clear()
+                    broadcastState(STATE_IDLE)
                     return@post
                 }
                 if (song != null) {
+                    val displayTitle = formatDisplayTitle(song.title, song.album)
                     val label =
-                        context.getString(R.string.now_playing_song_format, song.title, song.artist)
+                        context.getString(R.string.now_playing_song_format, displayTitle, song.artist)
                     val openUrl =
                         song.url
                             ?: ("https://www.google.com/search?q=" +
                                 Uri.encode("${song.title} ${song.artist}"))
-                    val viewIntent =
-                        Intent(Intent.ACTION_VIEW, Uri.parse(openUrl)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
+                    val viewIntent = buildOpenSongIntent(song.title, song.artist, openUrl)
                     val openPendingIntent =
                         PendingIntent.getActivity(
                             context,
@@ -206,7 +206,7 @@ constructor(
                         )
                     repository.setState(
                         AmbientIndicationState(
-                            text = song.title,
+                            text = displayTitle,
                             subtitle = song.artist.takeIf { it.isNotBlank() },
                             openIntent = openPendingIntent,
                             favoritingIntent = null,
@@ -215,10 +215,22 @@ constructor(
                             iconDescription = label,
                         )
                     )
-                    saveToHistory(song)
+                    val now = System.currentTimeMillis()
+                    saveToHistory(song, displayTitle, now)
+                    broadcastState(
+                        state = STATE_FOUND,
+                        title = displayTitle,
+                        rawTitle = song.title,
+                        artist = song.artist,
+                        album = song.album,
+                        coverArtUrl = song.coverArtUrl,
+                        url = openUrl,
+                        timestamp = now,
+                    )
                     mainHandler.removeCallbacks(restoreIdleRunnable)
                     mainHandler.postDelayed(restoreIdleRunnable, RESULT_TTL_MS)
                 } else {
+                    broadcastState(STATE_NOT_FOUND)
                     if (!isAuto) {
                         repository.setState(
                             AmbientIndicationState(
@@ -269,7 +281,71 @@ constructor(
         )
     }
 
-    private fun saveToHistory(song: RecognizedSong) {
+    private fun formatDisplayTitle(title: String, album: String?): String {
+        val cleanAlbum = album?.trim().orEmpty()
+        if (cleanAlbum.isEmpty()) return title
+        if (title.contains("(From ", ignoreCase = true) || cleanAlbum.equals(title, ignoreCase = true)) {
+            return title
+        }
+        return "$title (From \"$cleanAlbum\")"
+    }
+
+    private fun buildOpenSongIntent(title: String, artist: String, fallbackUrl: String): Intent {
+        val query = Uri.encode("$title $artist")
+        val preferred =
+            Settings.Secure.getStringForUser(
+                context.contentResolver,
+                Settings.Secure.NOW_PLAYING_MUSIC_APP,
+                UserHandle.USER_CURRENT,
+            )
+        val uri =
+            when (preferred) {
+                "spotify" -> Uri.parse("https://open.spotify.com/search/$query")
+                "ytmusic" -> Uri.parse("https://music.youtube.com/search?q=$query")
+                "applemusic" -> Uri.parse("https://music.apple.com/search?term=$query")
+                "youtube" -> Uri.parse("https://www.youtube.com/results?search_query=$query")
+                else -> Uri.parse(fallbackUrl)
+            }
+        return Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            when (preferred) {
+                "spotify" -> setPackage("com.spotify.music")
+                "ytmusic" -> setPackage("com.google.android.apps.youtube.music")
+                "applemusic" -> setPackage("com.apple.android.music")
+                "youtube" -> setPackage("com.google.android.youtube")
+            }
+            if (getPackage() != null && resolveActivity(context.packageManager) == null) {
+                setPackage(null)
+            }
+        }
+    }
+
+    private fun broadcastState(
+        state: String,
+        title: String? = null,
+        rawTitle: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        coverArtUrl: String? = null,
+        url: String? = null,
+        timestamp: Long = 0L,
+    ) {
+        val intent =
+            Intent(ACTION_STATE_CHANGED).apply {
+                setPackage("com.android.settings")
+                putExtra(EXTRA_STATE, state)
+                if (title != null) putExtra(EXTRA_TITLE, title)
+                if (rawTitle != null) putExtra(EXTRA_RAW_TITLE, rawTitle)
+                if (artist != null) putExtra(EXTRA_ARTIST, artist)
+                if (album != null) putExtra(EXTRA_ALBUM, album)
+                if (coverArtUrl != null) putExtra(EXTRA_COVER_ART, coverArtUrl)
+                if (url != null) putExtra(EXTRA_URL, url)
+                if (timestamp > 0L) putExtra(EXTRA_TIMESTAMP, timestamp)
+            }
+        context.sendBroadcastAsUser(intent, UserHandle.ALL)
+    }
+
+    private fun saveToHistory(song: RecognizedSong, displayTitle: String, timestamp: Long) {
         scope.launch(Dispatchers.IO) {
             try {
                 val resolver = context.contentResolver
@@ -290,13 +366,30 @@ constructor(
                         JSONArray()
                     }
 
+                var wasFavorite = false
+                for (i in 0 until oldArray.length()) {
+                    val item = oldArray.optJSONObject(i) ?: continue
+                    if (
+                        (item.optString("title") == displayTitle ||
+                            item.optString("title") == song.title) &&
+                            item.optString("artist") == song.artist
+                    ) {
+                        wasFavorite = item.optBoolean("favorite", false)
+                        break
+                    }
+                }
+
                 val newArray = JSONArray()
                 val newEntry =
                     JSONObject()
-                        .put("title", song.title)
+                        .put("title", displayTitle)
+                        .put("rawTitle", song.title)
                         .put("artist", song.artist)
+                        .put("album", song.album ?: "")
+                        .put("coverArt", song.coverArtUrl ?: "")
                         .put("url", song.url ?: "")
-                        .put("timestamp", System.currentTimeMillis())
+                        .put("favorite", wasFavorite)
+                        .put("timestamp", timestamp)
                 newArray.put(newEntry)
 
                 for (i in 0 until oldArray.length()) {
@@ -304,7 +397,8 @@ constructor(
                     val item = oldArray.optJSONObject(i) ?: continue
                     if (
                         i == 0 &&
-                            item.optString("title") == song.title &&
+                            (item.optString("title") == displayTitle ||
+                                item.optString("title") == song.title) &&
                             item.optString("artist") == song.artist
                     ) {
                         continue
@@ -334,6 +428,21 @@ constructor(
     companion object {
         private const val TAG = "NowPlayingController"
         const val ACTION_RECOGNIZE = "com.android.systemui.nowplaying.ACTION_RECOGNIZE"
+        const val ACTION_STATE_CHANGED = "com.android.systemui.nowplaying.ACTION_STATE_CHANGED"
+
+        const val EXTRA_STATE = "state"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_RAW_TITLE = "raw_title"
+        const val EXTRA_ARTIST = "artist"
+        const val EXTRA_ALBUM = "album"
+        const val EXTRA_COVER_ART = "cover_art"
+        const val EXTRA_URL = "url"
+        const val EXTRA_TIMESTAMP = "timestamp"
+
+        const val STATE_IDLE = "idle"
+        const val STATE_LISTENING = "listening"
+        const val STATE_FOUND = "found"
+        const val STATE_NOT_FOUND = "not_found"
 
         private const val REQUEST_CODE_RECOGNIZE = 9101
         private const val REQUEST_CODE_OPEN_SONG = 9102

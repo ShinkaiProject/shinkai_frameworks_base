@@ -34,6 +34,8 @@ import org.json.JSONObject
 internal data class RecognizedSong(
     val title: String,
     val artist: String,
+    val album: String?,
+    val coverArtUrl: String?,
     val url: String?,
 )
 
@@ -195,9 +197,37 @@ internal object ShazamRecognizer {
                 track.optString("url", "").ifBlank {
                     track.optJSONObject("share")?.optString("href", "") ?: ""
                 }
+            val images = track.optJSONObject("images")
+            val coverArtUrl =
+                images?.optString("coverarthq", "")?.ifBlank {
+                    images.optString("coverart", "")
+                }?.ifBlank { null }
+
+            var album: String? = null
+            val sections = track.optJSONArray("sections")
+            if (sections != null) {
+                for (i in 0 until sections.length()) {
+                    val section = sections.optJSONObject(i) ?: continue
+                    val metadata = section.optJSONArray("metadata") ?: continue
+                    for (j in 0 until metadata.length()) {
+                        val item = metadata.optJSONObject(j) ?: continue
+                        if (item.optString("title").equals("Album", ignoreCase = true)) {
+                            val text = item.optString("text", "").trim()
+                            if (text.isNotEmpty()) {
+                                album = text
+                                break
+                            }
+                        }
+                    }
+                    if (album != null) break
+                }
+            }
+
             return RecognizedSong(
                 title = title,
                 artist = artist.ifBlank { "Unknown Artist" },
+                album = album,
+                coverArtUrl = coverArtUrl,
                 url = url.ifBlank { null },
             )
         } catch (e: Exception) {

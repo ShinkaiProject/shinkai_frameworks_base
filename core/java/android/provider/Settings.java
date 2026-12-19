@@ -12376,6 +12376,15 @@ public final class Settings {
                 "now_playing_history";
 
         /**
+         * Preferred music service key for opening Now Playing songs
+         * (e.g. "spotify", "ytmusic", "applemusic", "youtube", or "" for default/ask).
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_MUSIC_APP =
+                "now_playing_music_app";
+
+        /**
          * Whether the camera launch gesture to double tap the power button when the screen is off
          * should be disabled.
          *
