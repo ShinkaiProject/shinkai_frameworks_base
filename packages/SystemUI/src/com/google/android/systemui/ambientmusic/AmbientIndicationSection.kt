@@ -17,6 +17,7 @@
 package com.google.android.systemui.ambientmusic
 
 import android.content.Context
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import androidx.constraintlayout.widget.ConstraintLayout
@@ -24,11 +25,13 @@ import androidx.constraintlayout.widget.ConstraintSet
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.android.systemui.keyguard.shared.model.KeyguardSection
+import com.android.systemui.keyguard.ui.viewmodel.DeviceEntryIconViewModel
 import com.android.systemui.keyguard.ui.viewmodel.KeyguardIndicationAreaViewModel
 import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.plugins.ActivityStarter
 import com.android.systemui.res.R
 import com.android.systemui.shade.ShadeDisplayAware
+import dagger.Lazy
 import javax.inject.Inject
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.combine
@@ -44,6 +47,7 @@ constructor(
     @ShadeDisplayAware private val context: Context,
     private val repository: AmbientIndicationRepository,
     private val keyguardIndicationAreaViewModel: KeyguardIndicationAreaViewModel,
+    private val deviceEntryIconViewModel: Lazy<DeviceEntryIconViewModel>,
     private val activityStarter: ActivityStarter,
 ) : KeyguardSection() {
 
@@ -90,15 +94,42 @@ constructor(
     }
 
     override fun applyConstraints(constraintSet: ConstraintSet) {
+        val isUdfpsSupported = deviceEntryIconViewModel.get().isUdfpsSupported.value
+        val nonUdfpsBottomMarginPx =
+            TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    NON_UDFPS_BOTTOM_MARGIN_DP,
+                    context.resources.displayMetrics,
+                )
+                .toInt()
         constraintSet.apply {
             constrainWidth(VIEW_ID, ViewGroup.LayoutParams.MATCH_PARENT)
             constrainHeight(VIEW_ID, ViewGroup.LayoutParams.WRAP_CONTENT)
-            connect(
-                VIEW_ID,
-                ConstraintSet.BOTTOM,
-                R.id.keyguard_indication_area,
-                ConstraintSet.TOP,
-            )
+            clear(VIEW_ID, ConstraintSet.TOP)
+            clear(VIEW_ID, ConstraintSet.BOTTOM)
+            if (isUdfpsSupported) {
+                connect(
+                    VIEW_ID,
+                    ConstraintSet.TOP,
+                    R.id.device_entry_icon_view,
+                    ConstraintSet.BOTTOM,
+                )
+                connect(
+                    VIEW_ID,
+                    ConstraintSet.BOTTOM,
+                    R.id.keyguard_indication_area,
+                    ConstraintSet.TOP,
+                )
+                setVerticalBias(VIEW_ID, 0.5f)
+            } else {
+                connect(
+                    VIEW_ID,
+                    ConstraintSet.BOTTOM,
+                    R.id.device_entry_icon_view,
+                    ConstraintSet.TOP,
+                    nonUdfpsBottomMarginPx,
+                )
+            }
             connect(VIEW_ID, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
             connect(VIEW_ID, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
         }
@@ -112,5 +143,6 @@ constructor(
 
     private companion object {
         val VIEW_ID = R.id.ambient_indication_container
+        const val NON_UDFPS_BOTTOM_MARGIN_DP = 12f
     }
 }
