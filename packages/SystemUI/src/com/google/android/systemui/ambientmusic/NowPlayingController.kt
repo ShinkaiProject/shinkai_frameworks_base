@@ -18,6 +18,7 @@ package com.google.android.systemui.ambientmusic
 
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.app.SearchManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -27,6 +28,7 @@ import android.os.Handler
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.UserHandle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
@@ -446,7 +448,23 @@ constructor(
     }
 
     private fun buildOpenSongIntent(title: String, artist: String, fallbackUrl: String): Intent {
-        val query = Uri.encode("$title $artist")
+        if (isPackageInstalled(PIXEL_NOW_PLAYING_PACKAGE)) {
+            val historyIntent =
+                Intent(ACTION_PIXEL_NOW_PLAYING_HISTORY).apply {
+                    setPackage(PIXEL_NOW_PLAYING_PACKAGE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            if (historyIntent.resolveActivity(context.packageManager) != null) {
+                return historyIntent
+            }
+            context.packageManager.getLaunchIntentForPackage(PIXEL_NOW_PLAYING_PACKAGE)?.let {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return it
+            }
+        }
+
+        val searchTerm = "$title $artist".trim()
+        val query = Uri.encode(searchTerm)
         val rawPreferred =
             Settings.Secure.getStringForUser(
                     context.contentResolver,
@@ -454,39 +472,121 @@ constructor(
                     UserHandle.USER_CURRENT,
                 )
                 .orEmpty()
-                .lowercase()
-        val preferred =
-            when {
-                rawPreferred.contains("spotify") -> "spotify"
-                rawPreferred.contains("ytmusic") || rawPreferred.contains("youtube.music") -> "ytmusic"
-                rawPreferred.contains("apple") -> "applemusic"
-                rawPreferred.contains("youtube") -> "youtube"
-                rawPreferred.isNotEmpty() -> rawPreferred
-                isPackageInstalled("com.spotify.music") -> "spotify"
-                isPackageInstalled("com.google.android.apps.youtube.music") -> "ytmusic"
-                isPackageInstalled("com.apple.android.music") -> "applemusic"
-                else -> ""
+                .trim()
+
+        val targetPkg =
+            when (rawPreferred.lowercase()) {
+                "spotify" -> "com.spotify.music"
+                "ytmusic" -> "com.google.android.apps.youtube.music"
+                "applemusic" -> "com.apple.android.music"
+                "youtube" -> "com.google.android.youtube"
+                "" ->
+                    when {
+                        isPackageInstalled("com.spotify.music") -> "com.spotify.music"
+                        isPackageInstalled("com.google.android.apps.youtube.music") ->
+                            "com.google.android.apps.youtube.music"
+                        isPackageInstalled("com.apple.android.music") -> "com.apple.android.music"
+                        else -> ""
+                    }
+                else -> rawPreferred
             }
-        val uri =
-            when (preferred) {
-                "spotify" -> Uri.parse("https://open.spotify.com/search/$query")
-                "ytmusic" -> Uri.parse("https://music.youtube.com/search?q=$query")
-                "applemusic" -> Uri.parse("https://music.apple.com/search?term=$query")
-                "youtube" -> Uri.parse("https://www.youtube.com/results?search_query=$query")
-                else -> Uri.parse(fallbackUrl)
-            }
-        return Intent(Intent.ACTION_VIEW, uri).apply {
+
+        if (targetPkg.isNotEmpty()) {
+            buildIntentForPackage(targetPkg, title, artist, searchTerm, query)?.let { return it }
+        }
+
+        return Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            when (preferred) {
-                "spotify" -> setPackage("com.spotify.music")
-                "ytmusic" -> setPackage("com.google.android.apps.youtube.music")
-                "applemusic" -> setPackage("com.apple.android.music")
-                "youtube" -> setPackage("com.google.android.youtube")
+        }
+    }
+
+    private fun buildIntentForPackage(
+        pkg: String,
+        title: String,
+        artist: String,
+        searchTerm: String,
+        encodedQuery: String,
+    ): Intent? {
+        val pm = context.packageManager
+        val knownUri =
+            when (pkg) {
+                "com.spotify.music" -> Uri.parse("https://open.spotify.com/search/$encodedQuery")
+                "com.google.android.apps.youtube.music" ->
+                    Uri.parse("https://music.youtube.com/search?q=$encodedQuery")
+                "com.apple.android.music" ->
+                    Uri.parse("https://music.apple.com/search?term=$encodedQuery")
+                "com.google.android.youtube" ->
+                    Uri.parse("https://www.youtube.com/results?search_query=$encodedQuery")
+                "com.soundcloud.android" ->
+                    Uri.parse("https://soundcloud.com/search?q=$encodedQuery")
+                "deezer.android.app" -> Uri.parse("https://www.deezer.com/search/$encodedQuery")
+                "com.amazon.mp3" -> Uri.parse("https://music.amazon.com/search/$encodedQuery")
+                "com.aspiro.tidal" -> Uri.parse("https://listen.tidal.com/search?q=$encodedQuery")
+                else -> null
             }
-            if (getPackage() != null && resolveActivity(context.packageManager) == null) {
-                setPackage(null)
+
+        if (knownUri != null) {
+            val viewIntent =
+                Intent(Intent.ACTION_VIEW, knownUri).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            if (isPackageInstalled(pkg) && viewIntent.resolveActivity(pm) != null) {
+                return viewIntent
             }
         }
+
+        if (isPackageInstalled(pkg)) {
+            // 1. Standard Android music search intent (supported by most music players)
+            val mediaSearch =
+                Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    setPackage(pkg)
+                    putExtra(
+                        MediaStore.EXTRA_MEDIA_FOCUS,
+                        MediaStore.Audio.Media.ENTRY_CONTENT_TYPE,
+                    )
+                    putExtra(MediaStore.EXTRA_MEDIA_TITLE, title)
+                    putExtra(MediaStore.EXTRA_MEDIA_ARTIST, artist)
+                    putExtra(SearchManager.QUERY, searchTerm)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            if (mediaSearch.resolveActivity(pm) != null) return mediaSearch
+
+            // 2. Standard ACTION_SEARCH intent
+            val actionSearch =
+                Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage(pkg)
+                    putExtra(SearchManager.QUERY, searchTerm)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            if (actionSearch.resolveActivity(pm) != null) return actionSearch
+
+            // 3. YouTube Music URL handler (for YTM clients like RiMusic/Metrolist/OuterTune/RVX)
+            val ytmView =
+                Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://music.youtube.com/search?q=$encodedQuery"),
+                    )
+                    .apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+            if (ytmView.resolveActivity(pm) != null) return ytmView
+
+            // 4. Fallback: launch the selected app directly
+            pm.getLaunchIntentForPackage(pkg)?.let { launch ->
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                launch.putExtra(SearchManager.QUERY, searchTerm)
+                return launch
+            }
+        }
+
+        if (knownUri != null) {
+            return Intent(Intent.ACTION_VIEW, knownUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return null
     }
 
     private fun isPackageInstalled(packageName: String): Boolean =
@@ -604,6 +704,9 @@ constructor(
 
     companion object {
         private const val TAG = "NowPlayingController"
+        private const val PIXEL_NOW_PLAYING_PACKAGE = "com.google.android.apps.pixel.nowplaying"
+        private const val ACTION_PIXEL_NOW_PLAYING_HISTORY =
+            "com.google.android.apps.pixel.nowplaying.NOW_PLAYING_HISTORY"
         const val ACTION_RECOGNIZE = "com.android.systemui.nowplaying.ACTION_RECOGNIZE"
         const val ACTION_SCREEN_OFF_POLL = "com.android.systemui.nowplaying.ACTION_SCREEN_OFF_POLL"
         const val ACTION_UPDATE_SETTINGS = "com.android.systemui.nowplaying.ACTION_UPDATE_SETTINGS"
