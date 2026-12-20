@@ -12347,7 +12347,7 @@ public final class Settings {
          */
         @Readable
         public static final String NOW_PLAYING_ENABLED =
-                "now_playing_enabled";
+                "shinkai_now_playing_enabled";
 
         /**
          * Whether built-in Now Playing automatically identifies songs when waking on lock screen.
