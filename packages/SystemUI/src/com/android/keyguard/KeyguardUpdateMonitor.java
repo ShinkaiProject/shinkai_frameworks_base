@@ -2479,7 +2479,7 @@ public class KeyguardUpdateMonitor implements TrustManager.TrustListener, CoreSt
                 }
             }
             // Don't override if a valid battery status update has come in
-            final BatteryStatus status = new BatteryStatus(BATTERY_STATUS_UNKNOWN, /* level= */ 100, /* plugged= */
+            final BatteryStatus status = new BatteryStatus(BATTERY_STATUS_UNKNOWN, level, /* plugged= */
                     0, CHARGING_POLICY_DEFAULT, /* maxChargingWattage= */0.0f, false, /* present= */true,
                     0.0f, 0.0f, 0.0f);
             mMainExecutor.execute(() -> {
