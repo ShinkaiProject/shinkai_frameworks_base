@@ -84,8 +84,33 @@ constructor(
     private var activeLocalTrackKey: String? = null
     private var displayedLocalDisplayKey: String? = null
     private var lastSavedLocalTrackKey: String? = null
+    private var pendingLocalTrack: PendingLocalTrack? = null
     private var lastAutoDetectElapsedMs = 0L
     private val recognizing = AtomicBoolean(false)
+
+    private val saveLocalTrackRunnable = Runnable {
+        val pending = pendingLocalTrack ?: return@Runnable
+        pendingLocalTrack = null
+        if (!enabled || !autoDetect || activeLocalTrackKey != pending.trackKey) {
+            return@Runnable
+        }
+        if (pending.trackKey == lastSavedLocalTrackKey) {
+            return@Runnable
+        }
+        lastSavedLocalTrackKey = pending.trackKey
+        val now = System.currentTimeMillis()
+        saveToHistory(pending.song, pending.displayTitle, now)
+        broadcastState(
+            state = STATE_FOUND,
+            title = pending.displayTitle,
+            rawTitle = pending.song.title,
+            artist = pending.song.artist,
+            album = pending.song.album,
+            coverArtUrl = null,
+            url = pending.openUrl,
+            timestamp = now,
+        )
+    }
 
     private val restoreIdleRunnable = Runnable {
         if (activeLocalTrackKey != null) {
@@ -448,6 +473,7 @@ constructor(
             } catch (_: Exception) {}
             mediaListenerRegistered = false
             clearTrackedControllers()
+            cancelPendingLocalTrackSave()
             activeLocalTrackKey = null
             displayedLocalDisplayKey = null
             lastSavedLocalTrackKey = null
@@ -507,7 +533,8 @@ constructor(
         }
 
         if (playingController == null || playingMetadata == null) {
-            if (activeLocalTrackKey != null) {
+            if (activeLocalTrackKey != null || pendingLocalTrack != null) {
+                cancelPendingLocalTrackSave()
                 activeLocalTrackKey = null
                 displayedLocalDisplayKey = null
                 if (!recognizing.get()) {
@@ -575,8 +602,6 @@ constructor(
         )
 
         if (trackKey != lastSavedLocalTrackKey) {
-            lastSavedLocalTrackKey = trackKey
-            val now = System.currentTimeMillis()
             val song =
                 RecognizedSong(
                     title = title,
@@ -585,19 +610,25 @@ constructor(
                     coverArtUrl = null,
                     url = openUrl,
                 )
-            saveToHistory(song, displayTitle, now)
-            broadcastState(
-                state = STATE_FOUND,
-                title = displayTitle,
-                rawTitle = title,
-                artist = song.artist,
-                album = album,
-                coverArtUrl = null,
-                url = openUrl,
-                timestamp = now,
-            )
+            cancelPendingLocalTrackSave()
+            pendingLocalTrack = PendingLocalTrack(trackKey, song, displayTitle, openUrl)
+            mainHandler.postDelayed(saveLocalTrackRunnable, MEDIA_HISTORY_DEBOUNCE_MS)
+        } else {
+            cancelPendingLocalTrackSave()
         }
     }
+
+    private fun cancelPendingLocalTrackSave() {
+        mainHandler.removeCallbacks(saveLocalTrackRunnable)
+        pendingLocalTrack = null
+    }
+
+    private data class PendingLocalTrack(
+        val trackKey: String,
+        val song: RecognizedSong,
+        val displayTitle: String,
+        val openUrl: String,
+    )
 
     private fun showIdleStateIfEnabled() {
         if (!enabled || !lockscreenButton) {
@@ -932,6 +963,7 @@ constructor(
         private const val NO_MATCH_TTL_MS = 3_500L
         private const val AUTO_DETECT_DELAY_MS = 800L
         private const val AUTO_DETECT_COOLDOWN_MS = 60_000L
+        private const val MEDIA_HISTORY_DEBOUNCE_MS = 1_500L
         private const val MAX_HISTORY_ITEMS = 50
     }
 }
