@@ -12385,6 +12385,22 @@ public final class Settings {
                 "now_playing_music_app";
 
         /**
+         * Horizontal offset in dp for the Ambient Now Playing indication on the lock screen.
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_OFFSET_X =
+                "now_playing_offset_x";
+
+        /**
+         * Vertical offset in dp for the Ambient Now Playing indication on the lock screen.
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_OFFSET_Y =
+                "now_playing_offset_y";
+
+        /**
          * Whether the camera launch gesture to double tap the power button when the screen is off
          * should be disabled.
          *

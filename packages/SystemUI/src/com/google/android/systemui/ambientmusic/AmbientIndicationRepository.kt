@@ -39,8 +39,22 @@ class AmbientIndicationRepository @Inject constructor() {
     private val _state = MutableStateFlow<AmbientIndicationState?>(null)
     val state: StateFlow<AmbientIndicationState?> = _state.asStateFlow()
 
+    private val _offsetXDp = MutableStateFlow(0)
+    val offsetXDp: StateFlow<Int> = _offsetXDp.asStateFlow()
+
+    private val _offsetYDp = MutableStateFlow(0)
+    val offsetYDp: StateFlow<Int> = _offsetYDp.asStateFlow()
+
     fun setState(newState: AmbientIndicationState?) {
         _state.value = newState
+    }
+
+    fun setOffsetX(xDp: Int) {
+        _offsetXDp.value = xDp
+    }
+
+    fun setOffsetY(yDp: Int) {
+        _offsetYDp.value = yDp
     }
 
     fun clear() {

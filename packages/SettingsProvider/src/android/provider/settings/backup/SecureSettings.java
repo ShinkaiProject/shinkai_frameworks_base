@@ -129,6 +129,8 @@ public class SecureSettings {
         Settings.Secure.NOW_PLAYING_AUTO_DETECT,
         Settings.Secure.NOW_PLAYING_LOCKSCREEN_BUTTON,
         Settings.Secure.NOW_PLAYING_MUSIC_APP,
+        Settings.Secure.NOW_PLAYING_OFFSET_X,
+        Settings.Secure.NOW_PLAYING_OFFSET_Y,
         Settings.Secure.CAMERA_DOUBLE_TAP_POWER_GESTURE_DISABLED,
         Settings.Secure.SYSTEM_NAVIGATION_KEYS_ENABLED,
         // ACCESSIBILITY_QS_TARGETS needs to be restored after ENABLED_ACCESSIBILITY_SERVICES

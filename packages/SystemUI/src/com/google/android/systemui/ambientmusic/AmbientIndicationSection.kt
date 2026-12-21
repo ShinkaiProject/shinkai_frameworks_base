@@ -66,6 +66,7 @@ constructor(
             constraintLayout.findViewById<AmbientIndicationContainer>(VIEW_ID) ?: return
         val defaultBurnInOffsetY =
             context.resources.getDimensionPixelSize(R.dimen.default_burn_in_prevention_offset)
+        val density = context.resources.displayMetrics.density
 
         bindHandle?.dispose()
         bindHandle =
@@ -80,13 +81,23 @@ constructor(
                             .collect { (state, visible) -> view.updateState(state, visible) }
                     }
                     launch {
-                        keyguardIndicationAreaViewModel.indicationAreaTranslationX.collect { tx ->
-                            view.translationX = tx
-                        }
+                        combine(
+                                keyguardIndicationAreaViewModel.indicationAreaTranslationX,
+                                repository.offsetXDp,
+                            ) { burnInTx, offsetXDp ->
+                                burnInTx + offsetXDp * density
+                            }
+                            .collect { tx -> view.translationX = tx }
                     }
                     launch {
-                        keyguardIndicationAreaViewModel
-                            .indicationAreaTranslationY(defaultBurnInOffsetY)
+                        combine(
+                                keyguardIndicationAreaViewModel.indicationAreaTranslationY(
+                                    defaultBurnInOffsetY
+                                ),
+                                repository.offsetYDp,
+                            ) { burnInTy, offsetYDp ->
+                                burnInTy + offsetYDp * density
+                            }
                             .collect { ty -> view.translationY = ty }
                     }
                 }

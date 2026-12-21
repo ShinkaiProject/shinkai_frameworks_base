@@ -144,6 +144,30 @@ constructor(
                                 UserHandle.USER_CURRENT,
                             )
                         }
+                        if (intent.hasExtra(EXTRA_SETTING_OFFSET_X)) {
+                            val xDp =
+                                intent
+                                    .getIntExtra(EXTRA_SETTING_OFFSET_X, 0)
+                                    .coerceIn(MIN_OFFSET_X_DP, MAX_OFFSET_X_DP)
+                            Settings.Secure.putIntForUser(
+                                resolver,
+                                Settings.Secure.NOW_PLAYING_OFFSET_X,
+                                xDp,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
+                        if (intent.hasExtra(EXTRA_SETTING_OFFSET_Y)) {
+                            val yDp =
+                                intent
+                                    .getIntExtra(EXTRA_SETTING_OFFSET_Y, 0)
+                                    .coerceIn(MIN_OFFSET_Y_DP, MAX_OFFSET_Y_DP)
+                            Settings.Secure.putIntForUser(
+                                resolver,
+                                Settings.Secure.NOW_PLAYING_OFFSET_Y,
+                                yDp,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
                     }
                 }
             }
@@ -257,6 +281,24 @@ constructor(
                             showIdleStateIfEnabled()
                         }
                     }
+                }
+        }
+
+        scope.launch {
+            secureSettingsRepository
+                .intSetting(Settings.Secure.NOW_PLAYING_OFFSET_X, defaultValue = 0)
+                .collect { value ->
+                    val clamped = value.coerceIn(MIN_OFFSET_X_DP, MAX_OFFSET_X_DP)
+                    mainHandler.post { repository.setOffsetX(clamped) }
+                }
+        }
+
+        scope.launch {
+            secureSettingsRepository
+                .intSetting(Settings.Secure.NOW_PLAYING_OFFSET_Y, defaultValue = 0)
+                .collect { value ->
+                    val clamped = value.coerceIn(MIN_OFFSET_Y_DP, MAX_OFFSET_Y_DP)
+                    mainHandler.post { repository.setOffsetY(clamped) }
                 }
         }
     }
@@ -716,6 +758,13 @@ constructor(
         const val EXTRA_SETTING_LOCKSCREEN_BUTTON = "lockscreen_button"
         const val EXTRA_SETTING_AUTO_DETECT = "auto_detect"
         const val EXTRA_SETTING_MUSIC_APP = "music_app"
+        const val EXTRA_SETTING_OFFSET_X = "offset_x"
+        const val EXTRA_SETTING_OFFSET_Y = "offset_y"
+
+        private const val MIN_OFFSET_X_DP = -120
+        private const val MAX_OFFSET_X_DP = 120
+        private const val MIN_OFFSET_Y_DP = -240
+        private const val MAX_OFFSET_Y_DP = 160
 
         const val EXTRA_STATE = "state"
         const val EXTRA_TITLE = "title"
