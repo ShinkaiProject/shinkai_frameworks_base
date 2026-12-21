@@ -16,19 +16,27 @@
 
 package com.google.android.systemui.ambientmusic
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.SearchManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.UserHandle
 import android.provider.MediaStore
@@ -73,12 +81,25 @@ constructor(
 
     private val telecomManager: TelecomManager? =
         context.getSystemService(TelecomManager::class.java)
+    private val alarmManager: AlarmManager? =
+        context.getSystemService(AlarmManager::class.java)
+    private val powerManager: PowerManager? =
+        context.getSystemService(PowerManager::class.java)
+    private val connectivityManager: ConnectivityManager? =
+        context.getSystemService(ConnectivityManager::class.java)
+    private val sensorManager: SensorManager? =
+        context.getSystemService(SensorManager::class.java)
     private val mediaSessionManager: MediaSessionManager? =
         context.getSystemService(MediaSessionManager::class.java)
 
     private var enabled = false
     private var autoDetect = false
+    private var screenOffAutoDetect = false
     private var lockscreenButton = true
+    private var isSleeping = false
+    private var consecutiveScreenOffMisses = 0
+    private var activeProximityListener: SensorEventListener? = null
+    private var proximityTimeoutRunnable: Runnable? = null
     private var mediaListenerRegistered = false
     private val trackedControllers = mutableMapOf<MediaSession.Token, MediaController>()
     private var activeLocalTrackKey: String? = null
@@ -91,7 +112,11 @@ constructor(
     private val saveLocalTrackRunnable = Runnable {
         val pending = pendingLocalTrack ?: return@Runnable
         pendingLocalTrack = null
-        if (!enabled || !autoDetect || activeLocalTrackKey != pending.trackKey) {
+        if (
+            !enabled ||
+                !(autoDetect || screenOffAutoDetect) ||
+                activeLocalTrackKey != pending.trackKey
+        ) {
             return@Runnable
         }
         if (pending.trackKey == lastSavedLocalTrackKey) {
@@ -161,6 +186,9 @@ constructor(
                             triggerRecognition(isAuto = false)
                         }
                     }
+                    ACTION_SCREEN_OFF_POLL -> {
+                        handleScreenOffPoll()
+                    }
                     ACTION_UPDATE_SETTINGS -> {
                         val resolver = context.contentResolver
                         if (intent.hasExtra(EXTRA_SETTING_ENABLED)) {
@@ -186,6 +214,16 @@ constructor(
                             Settings.Secure.putIntForUser(
                                 resolver,
                                 Settings.Secure.NOW_PLAYING_AUTO_DETECT,
+                                if (v) 1 else 0,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
+                        if (intent.hasExtra(EXTRA_SETTING_SCREEN_OFF_AUTO_DETECT)) {
+                            val v =
+                                intent.getBooleanExtra(EXTRA_SETTING_SCREEN_OFF_AUTO_DETECT, false)
+                            Settings.Secure.putIntForUser(
+                                resolver,
+                                Settings.Secure.NOW_PLAYING_SCREEN_OFF_AUTO_DETECT,
                                 if (v) 1 else 0,
                                 UserHandle.USER_CURRENT,
                             )
@@ -231,6 +269,10 @@ constructor(
     private val wakefulnessObserver =
         object : WakefulnessLifecycle.Observer {
             override fun onFinishedWakingUp() {
+                isSleeping = false
+                consecutiveScreenOffMisses = 0
+                cancelScreenOffPoll()
+                cancelPendingProximityCheck()
                 if (
                     !enabled ||
                         !autoDetect ||
@@ -249,7 +291,12 @@ constructor(
             }
 
             override fun onStartedGoingToSleep() {
+                isSleeping = true
+                consecutiveScreenOffMisses = 0
                 mainHandler.removeCallbacks(autoDetectRunnable)
+                if (enabled && screenOffAutoDetect && !isInCall()) {
+                    scheduleScreenOffPoll(SCREEN_OFF_INITIAL_DELAY_MS)
+                }
             }
         }
 
@@ -257,6 +304,7 @@ constructor(
         val filter =
             IntentFilter().apply {
                 addAction(ACTION_RECOGNIZE)
+                addAction(ACTION_SCREEN_OFF_POLL)
                 addAction(ACTION_UPDATE_SETTINGS)
             }
         context.registerReceiverAsUser(
@@ -279,9 +327,18 @@ constructor(
                         if (!value) {
                             mainHandler.removeCallbacks(restoreIdleRunnable)
                             mainHandler.removeCallbacks(autoDetectRunnable)
+                            cancelScreenOffPoll()
+                            cancelPendingProximityCheck()
+                            consecutiveScreenOffMisses = 0
                             repository.clear()
-                        } else if (activeLocalTrackKey == null) {
-                            showIdleStateIfEnabled()
+                        } else {
+                            if (activeLocalTrackKey == null) {
+                                showIdleStateIfEnabled()
+                            }
+                            if (isSleeping && screenOffAutoDetect && !isInCall()) {
+                                consecutiveScreenOffMisses = 0
+                                scheduleScreenOffPoll(SCREEN_OFF_INITIAL_DELAY_MS)
+                            }
                         }
                     }
                 }
@@ -306,7 +363,47 @@ constructor(
                             mainHandler.removeCallbacks(autoDetectRunnable)
                         }
                         syncMediaSessionListener()
-                        if (!value && !recognizing.get()) {
+                        if (!value && !screenOffAutoDetect && !recognizing.get() && activeLocalTrackKey == null) {
+                            showIdleStateIfEnabled()
+                        }
+                        initialized = true
+                    }
+                }
+        }
+
+        scope.launch {
+            var initialized = false
+            secureSettingsRepository
+                .boolSetting(
+                    Settings.Secure.NOW_PLAYING_SCREEN_OFF_AUTO_DETECT,
+                    defaultValue = false,
+                )
+                .collect { value ->
+                    mainHandler.post {
+                        screenOffAutoDetect = value
+                        if (initialized && value && !enabled) {
+                            Settings.Secure.putIntForUser(
+                                context.contentResolver,
+                                Settings.Secure.NOW_PLAYING_ENABLED,
+                                1,
+                                UserHandle.USER_CURRENT,
+                            )
+                        }
+                        if (!value) {
+                            cancelScreenOffPoll()
+                            cancelPendingProximityCheck()
+                            consecutiveScreenOffMisses = 0
+                        } else if (isSleeping && enabled && !isInCall()) {
+                            consecutiveScreenOffMisses = 0
+                            scheduleScreenOffPoll(SCREEN_OFF_INITIAL_DELAY_MS)
+                        }
+                        syncMediaSessionListener()
+                        if (
+                            !value &&
+                                !autoDetect &&
+                                !recognizing.get() &&
+                                activeLocalTrackKey == null
+                        ) {
                             showIdleStateIfEnabled()
                         }
                         initialized = true
@@ -356,28 +453,58 @@ constructor(
         }
     }
 
-    fun triggerRecognition(isAuto: Boolean) {
+    fun triggerRecognition(isAuto: Boolean, isScreenOff: Boolean = false) {
         if (isInCall() || !recognizing.compareAndSet(false, true)) {
+            if (isScreenOff) {
+                scheduleNextScreenOffPoll(matched = false)
+            }
             return
         }
-        if (isAuto) {
+        if (isAuto && !isScreenOff) {
             lastAutoDetectElapsedMs = SystemClock.elapsedRealtime()
         }
-        mainHandler.removeCallbacks(restoreIdleRunnable)
-        broadcastState(STATE_LISTENING)
-        repository.setState(
-            AmbientIndicationState(
-                text = context.getString(R.string.now_playing_listening),
-                openIntent = null,
-                favoritingIntent = null,
-                iconOverride = AmbientIndicationService.ICON_OVERRIDE_NONE,
-                skipUnlock = true,
-                iconDescription = context.getString(R.string.now_playing_listening),
+        if (!isScreenOff) {
+            mainHandler.removeCallbacks(restoreIdleRunnable)
+            broadcastState(STATE_LISTENING)
+            repository.setState(
+                AmbientIndicationState(
+                    text = context.getString(R.string.now_playing_listening),
+                    openIntent = null,
+                    favoritingIntent = null,
+                    iconOverride = AmbientIndicationService.ICON_OVERRIDE_NONE,
+                    skipUnlock = true,
+                    iconDescription = context.getString(R.string.now_playing_listening),
+                )
             )
-        )
+        }
+
+        val wakeLock =
+            if (isScreenOff) {
+                try {
+                    powerManager
+                        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SystemUI:NowPlayingScreenOff")
+                        ?.apply {
+                            setReferenceCounted(false)
+                            acquire(WAKELOCK_TIMEOUT_MS)
+                        }
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
 
         scope.launch {
-            val song = withContext(Dispatchers.IO) { ShazamRecognizer.recordAndRecognize() }
+            val song =
+                try {
+                    withContext(Dispatchers.IO) {
+                        ShazamRecognizer.recordAndRecognize(earlySilenceExit = isScreenOff)
+                    }
+                } finally {
+                    try {
+                        if (wakeLock?.isHeld == true) wakeLock.release()
+                    } catch (_: Exception) {}
+                }
             recognizing.set(false)
             mainHandler.post {
                 if (!enabled) {
@@ -428,6 +555,9 @@ constructor(
                     if (activeLocalTrackKey == null) {
                         mainHandler.postDelayed(restoreIdleRunnable, RESULT_TTL_MS)
                     }
+                    if (isScreenOff) {
+                        scheduleNextScreenOffPoll(matched = true)
+                    }
                 } else {
                     broadcastState(STATE_NOT_FOUND)
                     if (!isAuto) {
@@ -444,6 +574,8 @@ constructor(
                         )
                         mainHandler.removeCallbacks(restoreIdleRunnable)
                         mainHandler.postDelayed(restoreIdleRunnable, NO_MATCH_TTL_MS)
+                    } else if (isScreenOff) {
+                        scheduleNextScreenOffPoll(matched = false)
                     } else if (activeLocalTrackKey != null) {
                         displayedLocalDisplayKey = null
                         refreshActiveMedia()
@@ -455,9 +587,156 @@ constructor(
         }
     }
 
+    private fun handleScreenOffPoll() {
+        if (!enabled || !screenOffAutoDetect || !isSleeping) {
+            return
+        }
+        if (
+            isInCall() ||
+                activeLocalTrackKey != null ||
+                powerManager?.isPowerSaveMode == true ||
+                !hasValidatedInternet()
+        ) {
+            scheduleNextScreenOffPoll(matched = false)
+            return
+        }
+        checkProximityNotNear { isFar ->
+            if (!enabled || !screenOffAutoDetect || !isSleeping) {
+                return@checkProximityNotNear
+            }
+            if (
+                !isFar ||
+                    isInCall() ||
+                    activeLocalTrackKey != null ||
+                    powerManager?.isPowerSaveMode == true ||
+                    !hasValidatedInternet()
+            ) {
+                scheduleNextScreenOffPoll(matched = false)
+                return@checkProximityNotNear
+            }
+            triggerRecognition(isAuto = true, isScreenOff = true)
+        }
+    }
+
+    private fun scheduleNextScreenOffPoll(matched: Boolean) {
+        if (!enabled || !screenOffAutoDetect || !isSleeping) {
+            cancelScreenOffPoll()
+            return
+        }
+        if (matched) {
+            consecutiveScreenOffMisses = 0
+            scheduleScreenOffPoll(SCREEN_OFF_BACKOFF_STEPS_MS[0])
+            return
+        }
+        consecutiveScreenOffMisses++
+        if (consecutiveScreenOffMisses > SCREEN_OFF_BACKOFF_STEPS_MS.size) {
+            Log.d(TAG, "Screen-off polling paused after quiet backoff; waiting for wake")
+            cancelScreenOffPoll()
+            return
+        }
+        scheduleScreenOffPoll(SCREEN_OFF_BACKOFF_STEPS_MS[consecutiveScreenOffMisses - 1])
+    }
+
+    private fun scheduleScreenOffPoll(delayMs: Long) {
+        val am = alarmManager ?: return
+        val triggerAt = SystemClock.elapsedRealtime() + delayMs
+        try {
+            // Use Doze-respecting set() instead of setAndAllowWhileIdle() to avoid waking deep sleep.
+            am.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAt,
+                createScreenOffPollPendingIntent(),
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to schedule screen-off Now Playing poll", e)
+        }
+    }
+
+    private fun cancelScreenOffPoll() {
+        try {
+            alarmManager?.cancel(createScreenOffPollPendingIntent())
+        } catch (_: Exception) {}
+    }
+
+    private fun createScreenOffPollPendingIntent(): PendingIntent {
+        val intent = Intent(ACTION_SCREEN_OFF_POLL).setPackage(context.packageName)
+        return PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_SCREEN_OFF_POLL,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun hasValidatedInternet(): Boolean {
+        val cm = connectivityManager ?: return true
+        return try {
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun cancelPendingProximityCheck() {
+        proximityTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        proximityTimeoutRunnable = null
+        activeProximityListener?.let { listener ->
+            try {
+                sensorManager?.unregisterListener(listener)
+            } catch (_: Exception) {}
+        }
+        activeProximityListener = null
+    }
+
+    private fun checkProximityNotNear(onResult: (Boolean) -> Unit) {
+        cancelPendingProximityCheck()
+        val sm = sensorManager
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_PROXIMITY)
+        if (sm == null || sensor == null) {
+            onResult(true)
+            return
+        }
+        val completed = AtomicBoolean(false)
+        val listener =
+            object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent) {
+                    if (!completed.compareAndSet(false, true)) return
+                    cancelPendingProximityCheck()
+                    val isFar = event.values.isEmpty() || event.values[0] >= sensor.maximumRange
+                    onResult(isFar)
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            }
+        val timeout = Runnable {
+            if (!completed.compareAndSet(false, true)) return@Runnable
+            cancelPendingProximityCheck()
+            onResult(true)
+        }
+        activeProximityListener = listener
+        proximityTimeoutRunnable = timeout
+        val registered =
+            try {
+                sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
+            } catch (_: Exception) {
+                false
+            }
+        if (!registered) {
+            if (completed.compareAndSet(false, true)) {
+                cancelPendingProximityCheck()
+                onResult(true)
+            }
+            return
+        }
+        mainHandler.postDelayed(timeout, PROXIMITY_CHECK_TIMEOUT_MS)
+    }
+
     private fun syncMediaSessionListener() {
         val msm = mediaSessionManager ?: return
-        val shouldListen = enabled && autoDetect
+        val shouldListen = enabled && (autoDetect || screenOffAutoDetect)
         if (shouldListen && !mediaListenerRegistered) {
             try {
                 msm.addOnActiveSessionsChangedListener(sessionsChangedListener, null, mainHandler)
@@ -515,7 +794,7 @@ constructor(
     }
 
     private fun refreshActiveMedia() {
-        if (!enabled || !autoDetect) {
+        if (!enabled || !(autoDetect || screenOffAutoDetect)) {
             return
         }
         var playingController: MediaController? = null
@@ -928,12 +1207,14 @@ constructor(
         private const val ACTION_PIXEL_NOW_PLAYING_HISTORY =
             "com.google.android.apps.pixel.nowplaying.NOW_PLAYING_HISTORY"
         const val ACTION_RECOGNIZE = "com.android.systemui.nowplaying.ACTION_RECOGNIZE"
+        const val ACTION_SCREEN_OFF_POLL = "com.android.systemui.nowplaying.ACTION_SCREEN_OFF_POLL"
         const val ACTION_UPDATE_SETTINGS = "com.android.systemui.nowplaying.ACTION_UPDATE_SETTINGS"
         const val ACTION_STATE_CHANGED = "com.android.systemui.nowplaying.ACTION_STATE_CHANGED"
 
         const val EXTRA_SETTING_ENABLED = "enabled"
         const val EXTRA_SETTING_LOCKSCREEN_BUTTON = "lockscreen_button"
         const val EXTRA_SETTING_AUTO_DETECT = "auto_detect"
+        const val EXTRA_SETTING_SCREEN_OFF_AUTO_DETECT = "screen_off_auto_detect"
         const val EXTRA_SETTING_MUSIC_APP = "music_app"
         const val EXTRA_SETTING_OFFSET_X = "offset_x"
         const val EXTRA_SETTING_OFFSET_Y = "offset_y"
@@ -959,11 +1240,17 @@ constructor(
 
         private const val REQUEST_CODE_RECOGNIZE = 9101
         private const val REQUEST_CODE_OPEN_SONG = 9102
+        private const val REQUEST_CODE_SCREEN_OFF_POLL = 9103
         private const val RESULT_TTL_MS = 7_000L
         private const val NO_MATCH_TTL_MS = 3_500L
         private const val AUTO_DETECT_DELAY_MS = 800L
         private const val AUTO_DETECT_COOLDOWN_MS = 60_000L
         private const val MEDIA_HISTORY_DEBOUNCE_MS = 1_500L
+        private const val SCREEN_OFF_INITIAL_DELAY_MS = 30_000L
+        private const val WAKELOCK_TIMEOUT_MS = 10_000L
+        private const val PROXIMITY_CHECK_TIMEOUT_MS = 400L
+        private val SCREEN_OFF_BACKOFF_STEPS_MS =
+            longArrayOf(90_000L, 90_000L, 180_000L, 180_000L, 300_000L, 300_000L)
         private const val MAX_HISTORY_ITEMS = 50
     }
 }

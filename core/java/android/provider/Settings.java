@@ -12359,6 +12359,16 @@ public final class Settings {
                 "now_playing_auto_detect";
 
         /**
+         * Whether built-in Now Playing performs low-power periodic song identification while
+         * the screen is off / on AOD.
+         * 0 = disabled (default), 1 = enabled.
+         * @hide
+         */
+        @Readable
+        public static final String NOW_PLAYING_SCREEN_OFF_AUTO_DETECT =
+                "now_playing_screen_off_auto_detect";
+
+        /**
          * Whether to show an on-demand identify song button on the lock screen.
          * 0 = hidden, 1 = shown (default).
          * @hide

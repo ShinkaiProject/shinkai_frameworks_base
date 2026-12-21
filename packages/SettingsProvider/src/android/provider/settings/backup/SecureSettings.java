@@ -127,6 +127,7 @@ public class SecureSettings {
         Settings.Secure.POCKET_MODE_ENABLED,
         Settings.Secure.NOW_PLAYING_ENABLED,
         Settings.Secure.NOW_PLAYING_AUTO_DETECT,
+        Settings.Secure.NOW_PLAYING_SCREEN_OFF_AUTO_DETECT,
         Settings.Secure.NOW_PLAYING_LOCKSCREEN_BUTTON,
         Settings.Secure.NOW_PLAYING_MUSIC_APP,
         Settings.Secure.NOW_PLAYING_OFFSET_X,

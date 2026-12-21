@@ -49,12 +49,13 @@ internal object ShazamRecognizer {
     private const val RECORD_DURATION_MS = 5000
     private const val TOTAL_SAMPLES =
         ShazamSignatureGenerator.SAMPLE_RATE * RECORD_DURATION_MS / 1000
+    private const val EARLY_SILENCE_CHECK_SAMPLES = ShazamSignatureGenerator.SAMPLE_RATE
     private const val SILENCE_RMS_THRESHOLD = 15.0
     private const val CONNECT_TIMEOUT_MS = 8000
     private const val READ_TIMEOUT_MS = 8000
 
-    fun recordAndRecognize(): RecognizedSong? {
-        val samples = recordAudio() ?: return null
+    fun recordAndRecognize(earlySilenceExit: Boolean = false): RecognizedSong? {
+        val samples = recordAudio(earlySilenceExit) ?: return null
         if (computeRms(samples) < SILENCE_RMS_THRESHOLD) {
             Log.d(TAG, "Audio clip is mostly silence; skipping recognition")
             return null
@@ -67,7 +68,7 @@ internal object ShazamRecognizer {
         return queryShazam(signature)
     }
 
-    private fun recordAudio(): ShortArray? {
+    private fun recordAudio(earlySilenceExit: Boolean): ShortArray? {
         val minBufBytes =
             AudioRecord.getMinBufferSize(
                 ShazamSignatureGenerator.SAMPLE_RATE,
@@ -97,6 +98,7 @@ internal object ShazamRecognizer {
 
             val samples = ShortArray(TOTAL_SAMPLES)
             var totalRead = 0
+            var checkedEarlySilence = false
             recorder.startRecording()
             while (totalRead < TOTAL_SAMPLES) {
                 val read = recorder.read(samples, totalRead, minOf(2048, TOTAL_SAMPLES - totalRead))
@@ -105,6 +107,17 @@ internal object ShazamRecognizer {
                     return null
                 }
                 totalRead += read
+                if (
+                    earlySilenceExit &&
+                        !checkedEarlySilence &&
+                        totalRead >= EARLY_SILENCE_CHECK_SAMPLES
+                ) {
+                    checkedEarlySilence = true
+                    if (computeRms(samples, totalRead) < SILENCE_RMS_THRESHOLD) {
+                        Log.d(TAG, "Early silence detected in first 1s; skipping remaining capture")
+                        return null
+                    }
+                }
             }
             return samples
         } catch (e: SecurityException) {
@@ -123,12 +136,14 @@ internal object ShazamRecognizer {
         }
     }
 
-    private fun computeRms(samples: ShortArray): Double {
+    private fun computeRms(samples: ShortArray, length: Int = samples.size): Double {
+        if (length <= 0) return 0.0
         var sum = 0.0
-        for (s in samples) {
-            sum += s.toDouble() * s.toDouble()
+        for (i in 0 until length) {
+            val s = samples[i].toDouble()
+            sum += s * s
         }
-        return sqrt(sum / samples.size)
+        return sqrt(sum / length)
     }
 
     private fun queryShazam(signature: ShazamSignatureGenerator.SignatureResult): RecognizedSong? {
