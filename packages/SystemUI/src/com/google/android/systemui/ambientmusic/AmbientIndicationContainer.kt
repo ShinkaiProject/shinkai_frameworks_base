@@ -19,20 +19,26 @@ package com.google.android.systemui.ambientmusic
 import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.UserHandle
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.android.systemui.plugins.ActivityStarter
 import com.android.systemui.res.R
+import kotlin.math.hypot
 
 /**
  * Displays the Now Playing / Ambient Indication pill on the lock screen and Always-On Display.
@@ -54,6 +60,25 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
 
     private var currentState: AmbientIndicationState? = null
     private var activityStarter: ActivityStarter? = null
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+    private var holdScheduled = false
+    private var longHoldTriggered = false
+
+    private val holdRecognizeRunnable = Runnable {
+        holdScheduled = false
+        if (!canHoldToRecognize()) {
+            resetHoldVisuals()
+            return@Runnable
+        }
+        longHoldTriggered = true
+        isPressed = false
+        resetHoldVisuals()
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        triggerManualRecognize()
+    }
 
     init {
         id = R.id.ambient_indication_container
@@ -173,8 +198,12 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
     fun updateState(state: AmbientIndicationState?, keyguardVisible: Boolean) {
         currentState = state
         if (state == null || !keyguardVisible) {
+            cancelHoldRecognize()
             visibility = View.GONE
             return
+        }
+        if (!canHoldToRecognize()) {
+            cancelHoldRecognize()
         }
 
         val hasText = state.text.isNotBlank()
@@ -233,6 +262,86 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
         visibility = View.VISIBLE
     }
 
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled || !isClickable) {
+            return super.onTouchEvent(event)
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                longHoldTriggered = false
+                downX = event.x
+                downY = event.y
+                if (canHoldToRecognize()) {
+                    holdScheduled = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    animate().cancel()
+                    animate().alpha(HOLD_PRESSED_ALPHA).setDuration(HOLD_FADE_DURATION_MS).start()
+                    postDelayed(holdRecognizeRunnable, HOLD_TO_RECOGNIZE_MS)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (holdScheduled) {
+                    val distance = hypot(event.x - downX, event.y - downY)
+                    if (distance > touchSlop) {
+                        cancelHoldRecognize()
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (holdScheduled) {
+                    cancelHoldRecognize()
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val wasTriggered = longHoldTriggered
+                cancelHoldRecognize()
+                longHoldTriggered = false
+                if (wasTriggered) {
+                    isPressed = false
+                    return true
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                cancelHoldRecognize()
+                longHoldTriggered = false
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelHoldRecognize()
+        longHoldTriggered = false
+        super.onDetachedFromWindow()
+    }
+
+    private fun canHoldToRecognize(): Boolean {
+        val state = currentState ?: return false
+        return state.text.isNotBlank() && state.openIntent != null
+    }
+
+    private fun cancelHoldRecognize() {
+        if (holdScheduled) {
+            removeCallbacks(holdRecognizeRunnable)
+            holdScheduled = false
+        }
+        parent?.requestDisallowInterceptTouchEvent(false)
+        resetHoldVisuals()
+    }
+
+    private fun resetHoldVisuals() {
+        animate().cancel()
+        if (alpha != 1f) {
+            alpha = 1f
+        }
+    }
+
+    private fun triggerManualRecognize() {
+        val intent =
+            Intent(NowPlayingController.ACTION_RECOGNIZE).setPackage(context.packageName)
+        context.sendBroadcastAsUser(intent, UserHandle.CURRENT)
+    }
+
     private fun launchPendingIntent(pendingIntent: PendingIntent, skipUnlock: Boolean) {
         if (!skipUnlock) {
             val starter = activityStarter
@@ -256,5 +365,8 @@ constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(contex
 
     private companion object {
         const val TAG = "AmbientIndicationContainer"
+        const val HOLD_TO_RECOGNIZE_MS = 5_000L
+        const val HOLD_FADE_DURATION_MS = 150L
+        const val HOLD_PRESSED_ALPHA = 0.65f
     }
 }
