@@ -699,7 +699,7 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
 
         @Override
         public void stopRecording() throws RemoteException {
-            mController.stopRecording(StopReason.STOP_UNKNOWN);
+            mMainHandler.post(() -> mController.stopRecording(StopReason.STOP_UNKNOWN));
         }
 
         @Override
