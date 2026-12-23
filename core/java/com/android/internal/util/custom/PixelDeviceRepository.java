@@ -7,6 +7,7 @@ package com.android.internal.util.custom;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.SystemProperties;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -31,6 +32,7 @@ public final class PixelDeviceRepository {
     private static final String TAG = "PixelDeviceRepository";
     public static final String CACHE_KEY = "pi_pixel_device_cache";
     public static final String STABLE_CACHE_KEY = "pi_pixel_stable_device_cache";
+    public static final String BETA_CACHE_KEY = "pi_pixel_beta_device_cache";
     private static final int CACHE_VERSION = 2;
     private static final String GOOGLE_URL = "https://developer.android.com";
     private static final String FACTORY_IMAGES_URL = "https://developers.google.com/android/images";
@@ -38,6 +40,58 @@ public final class PixelDeviceRepository {
     private static volatile List<PixelProfile> sMemoryCache = null;
     private static final Object sFetchLock = new Object();
     private static final Object sStableFetchLock = new Object();
+    private static final Object sBetaFetchLock = new Object();
+
+    /** Set by fetchFromNetwork() when it couldn't fetch every device it listed. */
+    private static volatile boolean sCanaryCrawlCut;
+    /** When the cached Canary list was written from a cut crawl; 0 when complete. */
+    private static final String CANARY_PARTIAL_KEY = "pi_pixel_device_cache_partial_at";
+    /** How long a Canary list from a cut crawl is used before it is fetched again. */
+    private static final long PARTIAL_RETRY_MS = 60L * 60 * 1000;
+
+    /** Where a {@link PixelProfile} came from. */
+    public static final String SOURCE_CANARY = "canary";
+    public static final String SOURCE_BETA = "beta";
+    public static final String SOURCE_STABLE = "stable";
+
+    /**
+     * PIF config key naming the channel a fingerprint was fetched from, so the
+     * auto-refresh keeps it on that channel: {@link #CHANNEL_CANARY} (default when
+     * absent) or {@link #CHANNEL_BETA}.
+     */
+    public static final String CONFIG_CHANNEL_KEY = "_channel";
+    public static final String CHANNEL_CANARY = SOURCE_CANARY;
+    public static final String CHANNEL_BETA = SOURCE_BETA;
+
+    /** PIF config keys holding the Android version / QPR of the fetched build. */
+    public static final String CONFIG_ANDROID_VERSION_KEY = "_android_version";
+    public static final String CONFIG_QPR_KEY = "_qpr";
+
+    /** This build's device codename, set by the Evolution-X build system. */
+    private static final String OWN_DEVICE_PROP = "ro.shinkai.device";
+
+    /** A Canary fingerprint is replaced once it has this many days or fewer left. */
+    public static final long REFETCH_WINDOW_DAYS = 15L;
+
+    /** Beta cache age after which a non-forced getBetaProfiles() goes to the network. */
+    private static final long BETA_CACHE_MAX_AGE_MS = 3L * 24 * 60 * 60 * 1000;
+
+    /** Highest QPR whose beta OTA page is probed when the version page doesn't link it. */
+    private static final int MAX_BETA_QPR = 4;
+
+    /**
+     * Bytes read from the start of a beta OTA zip, enough for its metadata entry when
+     * that is the first entry and stored. Otherwise see {@link #readOtaMetadata}.
+     */
+    private static final int OTA_METADATA_BYTES = 16 * 1024;
+
+    /** Bytes read from the end of an OTA zip to find its central directory. */
+    private static final int OTA_TAIL_BYTES = 64 * 1024;
+
+    /** Largest central directory or metadata entry read from an OTA zip. */
+    private static final int OTA_MAX_RANGE_BYTES = 1024 * 1024;
+
+    private static final String OTA_METADATA_ENTRY = "META-INF/com/android/metadata";
 
     public static final class PixelProfile {
         public final String codename;
@@ -53,10 +107,17 @@ public final class PixelDeviceRepository {
         // Last-Modified header. Null when unavailable — callers fall back to
         // estimating from the canary month instead.
         public final String releaseDate;
-        // True if this profile came from a Play/AOSP canary or beta build,
-        // false if it was scraped from the public stable factory-images page
-        // (used as a fallback when a device has no published canary yet).
+        // SOURCE_CANARY (Flash Tool canary build), SOURCE_BETA (developer beta
+        // OTA) or SOURCE_STABLE (public factory-images page, the Canary
+        // channel's fallback for a device with no canary yet).
+        public final String source;
+        // source == SOURCE_CANARY. Only a canary build carries the ~6 week
+        // expiry tracked by _canary_month / _canary_release_date.
         public final boolean isCanary;
+        // Android version and QPR (0 = base release) of the beta cycle this
+        // profile was fetched from. 0 when unknown (stable builds, old caches).
+        public final int androidVersion;
+        public final int qpr;
 
         public PixelProfile(String codename, String model, String brand, String device,
                 String product, String fingerprint, String buildId,
@@ -75,6 +136,15 @@ public final class PixelDeviceRepository {
         public PixelProfile(String codename, String model, String brand, String device,
                 String product, String fingerprint, String buildId,
                 String securityPatch, long fetchedAt, String releaseDate, boolean isCanary) {
+            this(codename, model, brand, device, product, fingerprint, buildId,
+                    securityPatch, fetchedAt, releaseDate,
+                    isCanary ? SOURCE_CANARY : SOURCE_STABLE, 0, 0);
+        }
+
+        public PixelProfile(String codename, String model, String brand, String device,
+                String product, String fingerprint, String buildId,
+                String securityPatch, long fetchedAt, String releaseDate, String source,
+                int androidVersion, int qpr) {
             this.codename      = codename;
             this.model         = model;
             this.brand         = brand;
@@ -85,7 +155,10 @@ public final class PixelDeviceRepository {
             this.securityPatch = securityPatch;
             this.fetchedAt     = fetchedAt;
             this.releaseDate   = releaseDate;
-            this.isCanary      = isCanary;
+            this.source        = source;
+            this.isCanary      = SOURCE_CANARY.equals(source);
+            this.androidVersion = androidVersion;
+            this.qpr           = qpr;
         }
 
         // Kotlin-style getters for compatibility with existing call sites
@@ -100,6 +173,9 @@ public final class PixelDeviceRepository {
         public long   getFetchedAt()     { return fetchedAt; }
         public String getReleaseDate()   { return releaseDate; }
         public boolean isCanary()        { return isCanary; }
+        public String getSource()        { return source; }
+        public int    getAndroidVersion() { return androidVersion; }
+        public int    getQpr()           { return qpr; }
 
         /** This profile's canary month (YYYY-MM), derived from securityPatch. */
         public String getCanaryMonth() {
@@ -183,11 +259,21 @@ public final class PixelDeviceRepository {
                     "raven", "oriole", "bluejay"
             ));
 
-    // The one device Play Integrity spoofing targets by default (and the only one
-    // Evolver marks as recommended). The Pixel 6a canary print is reported to keep
-    // RCS working, unlike the flagship canary prints. This is deliberately separate
-    // from GENERATION_ORDER, which still drives the Pixel props spoof for other apps.
-    public static final String PIF_DEFAULT_CODENAME = "bluejay";
+    /**
+     * Settings.Secure key AxSpoofManager keeps for the attestation chain TrickyStore
+     * serves: "1" when it was issued through RKP (Duck RKP, or a keybox under
+     * Google's "Droid CA" intermediates), "0" for a legacy factory keybox, unset
+     * when no keybox is served. Derived; written by the system only.
+     */
+    public static final String CHAIN_RKP_KEY = "pi_attestation_chain_rkp";
+
+    /** Highest launch SDK a legacy (non-RKP) chain is expected for: Android 12L. */
+    private static final int LEGACY_CHAIN_MAX_INITIAL_SDK = 32;
+
+    /** Folds and tablets: listed, but never picked as the default PIF device. */
+    private static final Set<String> NOT_DEFAULT_PIF = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "felix", "comet", "rango", "yogi", "tangorpro")));
 
     /** DEVICE_INITIAL_SDK_INT used when a device's launch SDK isn't known. */
     public static final String DEFAULT_INITIAL_SDK = "32";
@@ -299,14 +385,105 @@ public final class PixelDeviceRepository {
     }
 
     /**
-     * Returns the codename Play Integrity spoofing should use: the Pixel 6a when it
-     * is in [available], otherwise the newest ranked phone per GENERATION_ORDER.
+     * Whether the attestation chain TrickyStore serves was issued through RKP, or
+     * null when unknown (no keybox served, or not reported yet). See CHAIN_RKP_KEY.
      */
-    public static String getDefaultPifCodename(List<PixelProfile> available) {
-        for (PixelProfile p : available) {
-            if (PIF_DEFAULT_CODENAME.equals(p.codename)) return PIF_DEFAULT_CODENAME;
+    public static Boolean isRkpChain(Context context) {
+        String v = Settings.Secure.getString(context.getContentResolver(), CHAIN_RKP_KEY);
+        if ("1".equals(v)) return Boolean.TRUE;
+        if ("0".equals(v)) return Boolean.FALSE;
+        return null;
+    }
+
+    /**
+     * Order of Play Integrity profiles, most likely to pass first. Evolver's picker,
+     * the default device and the auto-refresh all use it, so they can't drift.
+     *  1. Expired canary prints and stable stand-ins last.
+     *  2. The chain: on an RKP chain (or unknown) this device's own print first, as
+     *     a fingerprint matching the hardware holds longest; on a legacy keybox,
+     *     devices that launched on Android 12L or earlier first, the ones Google
+     *     still expects factory-provisioned keys from.
+     *  3. Freshness: canary days left, otherwise newest beta release, then patch.
+     *  4. PICKER_ORDER, newest generation first, as the tiebreak.
+     */
+    public static java.util.Comparator<PixelProfile> profileOrder(Context context) {
+        final Boolean rkp = isRkpChain(context);
+        final boolean legacy = Boolean.FALSE.equals(rkp);
+        final String own = getOwnDevice();
+        return (a, b) -> {
+            int c = Boolean.compare(isStale(a), isStale(b));
+            if (c != 0) return c;
+            c = Boolean.compare(!chainPreferred(a, legacy, own), !chainPreferred(b, legacy, own));
+            if (c != 0) return c;
+            c = compareFreshness(a, b);
+            if (c != 0) return c;
+            return Integer.compare(PICKER_ORDER.indexOf(a.codename),
+                    PICKER_ORDER.indexOf(b.codename));
+        };
+    }
+
+    /** [available] sorted with {@link #profileOrder}. */
+    public static List<PixelProfile> sortProfiles(Context context,
+            List<PixelProfile> available) {
+        List<PixelProfile> sorted = new ArrayList<>(available);
+        Collections.sort(sorted, profileOrder(context));
+        return sorted;
+    }
+
+    /**
+     * Codename Play Integrity spoofing should use from [available]: the first
+     * phone in {@link #profileOrder}, or null when [available] has none.
+     */
+    public static String getDefaultPifCodename(Context context, List<PixelProfile> available) {
+        PixelProfile p = defaultPifProfile(context, available);
+        return p != null ? p.codename : null;
+    }
+
+    private static PixelProfile defaultPifProfile(Context context,
+            List<PixelProfile> available) {
+        for (PixelProfile p : sortProfiles(context, available)) {
+            if (!NOT_DEFAULT_PIF.contains(p.codename) && isValidFingerprint(p.fingerprint)) {
+                return p;
+            }
         }
-        return getDefaultPhoneCodename(available);
+        return null;
+    }
+
+    /** An expired canary print, or a stable build standing in for a missing canary. */
+    private static boolean isStale(PixelProfile p) {
+        if (SOURCE_STABLE.equals(p.source)) return true;
+        if (!p.isCanary) return false;
+        Long daysLeft = getDaysUntilExpiry(p.getCanaryMonth(), p.releaseDate);
+        return daysLeft != null && daysLeft < 0;
+    }
+
+    private static boolean chainPreferred(PixelProfile p, boolean legacy, String own) {
+        if (!legacy) return !own.isEmpty() && own.equals(p.device);
+        String sdk = getKnownInitialSdkInt(p.device);
+        try {
+            return sdk != null && Integer.parseInt(sdk) <= LEGACY_CHAIN_MAX_INITIAL_SDK;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /** Negative when [a] is fresher than [b]. */
+    private static int compareFreshness(PixelProfile a, PixelProfile b) {
+        if (a.isCanary && b.isCanary) {
+            Long da = getDaysUntilExpiry(a.getCanaryMonth(), a.releaseDate);
+            Long db = getDaysUntilExpiry(b.getCanaryMonth(), b.releaseDate);
+            long la = da != null ? da : Long.MIN_VALUE;
+            long lb = db != null ? db : Long.MIN_VALUE;
+            if (la != lb) return Long.compare(lb, la);
+        } else {
+            if (a.androidVersion != b.androidVersion) {
+                return Integer.compare(b.androidVersion, a.androidVersion);
+            }
+            if (a.qpr != b.qpr) return Integer.compare(b.qpr, a.qpr);
+        }
+        String pa = a.securityPatch != null ? a.securityPatch : "";
+        String pb = b.securityPatch != null ? b.securityPatch : "";
+        return pb.compareTo(pa);
     }
 
     // Shared default spoof target packages — single source of truth used by both
@@ -372,17 +549,17 @@ public final class PixelDeviceRepository {
     static {
         List<PixelProfile> f = new ArrayList<>();
         f.add(new PixelProfile("kodiak",    "Pixel 11 Pro XL",   "google", "kodiak",    "kodiak",
-                "google/kodiak/kodiak:17/CD1A.261005.003/16262255:user/release-keys",
-                "CD1A.261005.003", "2026-10-05", 0L, null, false));
+                "google/kodiak/kodiak:17/CP4A.261205.008.B2/16937301:user/release-keys",
+                "CP4A.261205.008.B2", "2026-12-05", 0L, null, false));
         f.add(new PixelProfile("mustang",   "Pixel 10 Pro XL",   "google", "mustang",   "mustang",
-                "google/mustang/mustang:17/CP3A.261005.005/16271449:user/release-keys",
-                "CP3A.261005.005", "2026-10-05", 0L, null, false));
+                "google/mustang/mustang:17/CP4A.261205.008.B3/16940461:user/release-keys",
+                "CP4A.261205.008.B3", "2026-12-05", 0L, null, false));
         f.add(new PixelProfile("tangorpro", "Pixel Tablet",      "google", "tangorpro", "tangorpro",
-                "google/tangorpro/tangorpro:17/CP3A.261005.002.A1/16269273:user/release-keys",
-                "CP3A.261005.002.A1", "2026-10-05", 0L, null, false));
+                "google/tangorpro/tangorpro:17/CP4A.261205.008.B2/16937301:user/release-keys",
+                "CP4A.261205.008.B2", "2026-12-05", 0L, null, false));
         f.add(new PixelProfile("bluejay",   "Pixel 6a",          "google", "bluejay",   "bluejay_beta",
-                "google/bluejay_beta/bluejay:CANARY/ZP11.260918.007/16484274:user/release-keys",
-                "ZP11.260918.007", "2026-10-05", 0L, null, true));
+                "google/bluejay_beta/bluejay:CANARY/ZP11.261016.008/16754936:user/release-keys",
+                "ZP11.261016.008", "2026-11-05", 0L, null, true));
         FALLBACK_PROFILES = Collections.unmodifiableList(f);
     }
 
@@ -414,7 +591,13 @@ public final class PixelDeviceRepository {
             // Canary profiles turn over roughly once a month; re-fetching within the
             // same calendar month just re-downloads the same builds. Only treat the
             // cache as stale once the wall-clock month has actually rolled over.
-            boolean stale = cached.isEmpty() || !isSameMonth(fetchedAt, System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            long partialAt = Settings.Secure.getLong(
+                    context.getContentResolver(), CANARY_PARTIAL_KEY, 0L);
+            // A list from a cut crawl is retried after PARTIAL_RETRY_MS instead of
+            // being kept for the rest of the month.
+            boolean stale = cached.isEmpty() || !isSameMonth(fetchedAt, now)
+                    || (partialAt > 0 && now - partialAt > PARTIAL_RETRY_MS);
 
             if (!forceRefresh && !stale) return cached;
 
@@ -426,12 +609,32 @@ public final class PixelDeviceRepository {
             }
 
             if (!fresh.isEmpty()) {
+                boolean cut = sCanaryCrawlCut;
+                if (cut) {
+                    // Keep what the cut crawl didn't reach from the last list (or the
+                    // built-in profiles) rather than dropping those devices.
+                    fresh = withMissing(fresh, cached.isEmpty() ? FALLBACK_PROFILES : cached);
+                }
                 writeCache(context, fresh);
+                Settings.Secure.putLong(
+                        context.getContentResolver(), CANARY_PARTIAL_KEY, cut ? now : 0L);
                 return fresh;
             } else {
                 return cached.isEmpty() ? FALLBACK_PROFILES : cached;
             }
         }
+    }
+
+    /** [fresh] plus the profiles of [older] for codenames [fresh] lacks. */
+    private static List<PixelProfile> withMissing(List<PixelProfile> fresh,
+            List<PixelProfile> older) {
+        Set<String> have = new HashSet<>();
+        for (PixelProfile p : fresh) have.add(p.codename);
+        List<PixelProfile> merged = new ArrayList<>(fresh);
+        for (PixelProfile p : older) {
+            if (have.add(p.codename)) merged.add(p);
+        }
+        return merged;
     }
 
     public static List<PixelProfile> getProfiles(Context context) {
@@ -473,6 +676,154 @@ public final class PixelDeviceRepository {
 
     public static List<PixelProfile> getStableProfiles(Context context) {
         return getStableProfiles(context, false);
+    }
+
+    /**
+     * Beta channel: every device with a developer beta OTA in the newest Android
+     * version that has any, merged with the version before it, so a device
+     * dropped from the current cycle (and from Canary) is still offered with its
+     * last beta. Fingerprint and patch level come from each OTA's metadata.
+     * Cached for BETA_CACHE_MAX_AGE_MS. Must be called from a background thread.
+     * Empty when the network fails and nothing is cached; there is no hardcoded
+     * beta fallback.
+     */
+    public static List<PixelProfile> getBetaProfiles(Context context, boolean forceRefresh) {
+        synchronized (sBetaFetchLock) {
+            List<PixelProfile> cached = readCache(context, BETA_CACHE_KEY);
+            long fetchedAt = cached.isEmpty() ? 0L : cached.get(0).fetchedAt;
+            boolean stale = cached.isEmpty()
+                    || System.currentTimeMillis() - fetchedAt > BETA_CACHE_MAX_AGE_MS;
+
+            if (!forceRefresh && !stale) return cached;
+
+            List<PixelProfile> fresh = Collections.emptyList();
+            try {
+                fresh = fetchBetaFromNetwork();
+            } catch (Exception e) {
+                Log.w(TAG, "Beta network fetch failed: " + e.getMessage());
+            }
+
+            if (!fresh.isEmpty()) {
+                writeCache(context, fresh, BETA_CACHE_KEY);
+                return fresh;
+            }
+            return cached;
+        }
+    }
+
+    /** Profiles offered by [channel]: {@link #CHANNEL_BETA} or, otherwise, Canary. */
+    public static List<PixelProfile> getProfilesForChannel(Context context, String channel,
+            boolean forceRefresh) {
+        return CHANNEL_BETA.equals(channel)
+                ? getBetaProfiles(context, forceRefresh)
+                : getProfiles(context, forceRefresh);
+    }
+
+    /** The channel a PIF config was fetched from; Canary when it names none. */
+    public static String getConfigChannel(JSONObject config) {
+        return config != null && CHANNEL_BETA.equals(config.optString(CONFIG_CHANNEL_KEY))
+                ? CHANNEL_BETA : CHANNEL_CANARY;
+    }
+
+    /**
+     * Writes what [profile] says about its origin into [config]: the channel it
+     * belongs to, its Android version/QPR, and for a canary build the month and
+     * release date its expiry is tracked from. Metadata from a previous profile
+     * is dropped first. A Canary channel stable fallback stays on the Canary
+     * channel but carries no expiry.
+     */
+    public static void putProfileMetadata(JSONObject config, PixelProfile profile)
+            throws org.json.JSONException {
+        for (String key : new String[] {CONFIG_CHANNEL_KEY, CONFIG_ANDROID_VERSION_KEY,
+                CONFIG_QPR_KEY, "_canary_month", "_canary_release_date"}) {
+            config.remove(key);
+        }
+        config.put(CONFIG_CHANNEL_KEY,
+                SOURCE_BETA.equals(profile.source) ? CHANNEL_BETA : CHANNEL_CANARY);
+        if (profile.androidVersion > 0) {
+            config.put(CONFIG_ANDROID_VERSION_KEY, profile.androidVersion);
+            config.put(CONFIG_QPR_KEY, profile.qpr);
+        }
+        if (profile.isCanary) {
+            String month = profile.getCanaryMonth();
+            if (month != null && month.length() == 7) config.put("_canary_month", month);
+            if (profile.releaseDate != null) {
+                config.put("_canary_release_date", profile.releaseDate);
+            }
+        }
+    }
+
+    /**
+     * Cheap, offline half of the auto-refresh: whether [config] is due for a
+     * {@link #findRefreshProfile} check. Never for a manually imported or edited
+     * config. A Canary print is due once it is within REFETCH_WINDOW_DAYS of
+     * expiring (or its expiry is unknown); a Beta print is always due, callers
+     * rate-limit it with their own cooldown.
+     */
+    public static boolean isRefreshDue(JSONObject config) {
+        if (config.optBoolean("manually_imported", false)) return false;
+        if (CHANNEL_BETA.equals(getConfigChannel(config))) return true;
+        String canaryMonth = config.optString("_canary_month", "");
+        if (canaryMonth.isEmpty()) return true;
+        String releaseDate = config.has("_canary_release_date")
+                ? config.optString("_canary_release_date") : null;
+        Long daysLeft = getDaysUntilExpiry(canaryMonth, releaseDate);
+        return daysLeft == null || daysLeft <= REFETCH_WINDOW_DAYS;
+    }
+
+    /**
+     * Network half of the auto-refresh: the profile [config] should be refreshed
+     * to on its own channel, or null when there is none. Canary moves to the
+     * default PIF device, or to Beta when Canary has no live canary build for
+     * it (see {@link #findBetaFallback}); Beta stays on the configured DEVICE
+     * and keeps the config as is when that device has no beta left. The caller
+     * compares the fingerprint to see whether anything changed. Must run off the
+     * main thread.
+     */
+    public static PixelProfile findRefreshProfile(Context context, JSONObject config) {
+        PixelProfile matched;
+        if (CHANNEL_BETA.equals(getConfigChannel(config))) {
+            String device = config.optString("DEVICE", "");
+            if (device.isEmpty()) return null;
+            matched = null;
+            for (PixelProfile p : getBetaProfiles(context, false)) {
+                if (device.equals(p.device)) {
+                    matched = p;
+                    break;
+                }
+            }
+        } else {
+            // Straight from the fetched list: getProfileByCodename() would swap a
+            // missing default for kodiak, which hides that Canary has nothing.
+            matched = defaultPifProfile(context, getProfiles(context, true));
+            if (!isLiveCanary(matched)) {
+                PixelProfile beta = findBetaFallback(context);
+                if (beta != null) matched = beta;
+            }
+        }
+        return matched != null && isValidFingerprint(matched.fingerprint) ? matched : null;
+    }
+
+    /** Whether [p] is a canary build that is usable and not past its expiry. */
+    private static boolean isLiveCanary(PixelProfile p) {
+        if (p == null || !p.isCanary || !isValidFingerprint(p.fingerprint)) return false;
+        Long daysLeft = getDaysUntilExpiry(p.getCanaryMonth(), p.releaseDate);
+        return daysLeft == null || daysLeft >= 0;
+    }
+
+    /**
+     * Beta profile the Canary channel falls back to when it has no live canary
+     * build: the default PIF device on Beta, per {@link #profileOrder}. Saving
+     * it moves the config to the Beta channel, so later refreshes follow that
+     * device's betas. Null when Beta has no phone.
+     */
+    private static PixelProfile findBetaFallback(Context context) {
+        return defaultPifProfile(context, getBetaProfiles(context, false));
+    }
+
+    /** This build's device codename, unaffected by props spoofing. */
+    public static String getOwnDevice() {
+        return SystemProperties.get(OWN_DEVICE_PROP, "");
     }
 
     /**
@@ -579,7 +930,9 @@ public final class PixelDeviceRepository {
                             o.getString("securityPatch"),
                             o.getLong("fetchedAt"),
                             o.optString("releaseDate", null),
-                            o.optBoolean("isCanary", true) // legacy cache entries were canary-only
+                            readSource(o),
+                            o.optInt("androidVersion", 0),
+                            o.optInt("qpr", 0)
                     ));
                 } catch (Exception ignored) {}
             }
@@ -588,6 +941,14 @@ public final class PixelDeviceRepository {
             Log.w(TAG, "Cache read failed: " + e.getMessage());
             return Collections.emptyList();
         }
+    }
+
+    /** "source", or for caches written before it existed, the old "isCanary" flag. */
+    private static String readSource(JSONObject o) {
+        String source = o.optString("source", "");
+        if (!source.isEmpty()) return source;
+        // Legacy cache entries were canary-only.
+        return o.optBoolean("isCanary", true) ? SOURCE_CANARY : SOURCE_STABLE;
     }
 
     public static void writeCache(Context context, List<PixelProfile> profiles) {
@@ -611,7 +972,11 @@ public final class PixelDeviceRepository {
                 o.put("securityPatch", p.securityPatch);
                 o.put("fetchedAt",     p.fetchedAt);
                 if (p.releaseDate != null) o.put("releaseDate", p.releaseDate);
-                o.put("isCanary", p.isCanary);
+                o.put("source", p.source);
+                if (p.androidVersion > 0) {
+                    o.put("androidVersion", p.androidVersion);
+                    o.put("qpr", p.qpr);
+                }
                 arr.put(o);
             }
             String json = arr.toString();
@@ -631,18 +996,10 @@ public final class PixelDeviceRepository {
     }
 
     private static List<PixelProfile> fetchFromNetwork() throws Exception {
+        sCanaryCrawlCut = false;
+
         // Step 1: find all known Android versions
-        String versionsHtml = readUrl(GOOGLE_URL + "/about/versions");
-        List<Integer> knownVersions = new ArrayList<>();
-        java.util.regex.Matcher vm = java.util.regex.Pattern.compile(
-                "https://developer\\.android\\.com/about/versions/(\\d+)")
-                .matcher(versionsHtml);
-        Set<Integer> seen = new HashSet<>();
-        while (vm.find()) {
-            int v = Integer.parseInt(vm.group(1));
-            if (seen.add(v)) knownVersions.add(v);
-        }
-        Collections.sort(knownVersions, Collections.reverseOrder());
+        List<Integer> knownVersions = fetchKnownVersions();
 
         if (knownVersions.isEmpty()) return Collections.emptyList();
 
@@ -651,74 +1008,16 @@ public final class PixelDeviceRepository {
         versions.add(knownVersions.get(0) + 1);
         versions.addAll(knownVersions);
 
-        // Step 2: find the latest beta download pages (mirrors PIF's canary device fetch)
-        java.util.regex.Pattern rowPattern = java.util.regex.Pattern.compile(
-                "<tr id=\"([^\"]+)\">\\s*<td[^>]*>([^<]+)</td>",
-                java.util.regex.Pattern.DOTALL);
-
         for (int version : versions) {
             try {
-                String latestHtml = readUrl(GOOGLE_URL + "/about/versions/" + version);
-
-                // Factory image (".../download") and OTA (".../download-ota") pages, for
-                // either a QPR or the base release. Early in a cycle only the base
-                // release has pages, and skipping it would fall back to an older version.
-                java.util.regex.Matcher pm = java.util.regex.Pattern.compile(
-                        "href=\"(/about/versions/" + version
-                        + "(?:/qpr(\\d+))?/download(-ota)?)\"").matcher(latestHtml);
-                int bestQpr = -1;
-                List<String[]> pages = new ArrayList<>();
-                while (pm.find()) {
-                    int qprNum = pm.group(2) == null ? 0 : Integer.parseInt(pm.group(2));
-                    pages.add(new String[] { pm.group(1), String.valueOf(qprNum) });
-                    if (qprNum > bestQpr) bestQpr = qprNum;
-                }
-                if (pages.isEmpty()) continue;
-
-                // Step 3: extract device codenames from the newest release's table rows.
-                // No known-codename filter here — an unlisted device (e.g. an unconfirmed
-                // Pixel 11 tier) is still picked up the moment Flash Tool/Google publish
-                // it. Union device codenames from both the OTA and Factory Image pages
-                // rather than picking one source and discarding the other — Google
-                // doesn't always publish a device to both pages at the same time (e.g. a
-                // newer 'a' series device can lag on one page), so relying on a single
-                // source can silently drop a device for a cycle.
-                //
-                // codename -> friendly model name straight from the page table,
-                // e.g. "bluejay" -> "Pixel 6a". Preferred over DEVICE_MODEL_MAP
-                // since it's always current; the map is only a fallback for the
-                // rare case a row's name cell is empty. OTA is scanned first so
-                // its naming wins on overlap, matching prior behavior.
-                List<String> paths = new ArrayList<>();
-                for (String[] page : pages) {
-                    if (Integer.parseInt(page[1]) != bestQpr || paths.contains(page[0])) continue;
-                    if (page[0].endsWith("-ota")) paths.add(0, page[0]);
-                    else paths.add(page[0]);
-                }
-
-                Map<String, String> scrapedModelNames = new HashMap<>();
-                List<String> deviceCodenames = new ArrayList<>();
-                Set<String> seenDevices = new HashSet<>();
-                for (String path : paths) {
-                    String sourceHtml;
-                    try {
-                        sourceHtml = readUrl(GOOGLE_URL + path);
-                    } catch (Exception e) {
-                        continue; // page missing/unreachable — use whichever one is left
-                    }
-                    java.util.regex.Matcher rm = rowPattern.matcher(sourceHtml);
-                    while (rm.find()) {
-                        String device = rm.group(1).trim();
-                        String modelName = rm.group(2).trim();
-                        if (seenDevices.add(device)) {
-                            deviceCodenames.add(device);
-                        }
-                        if (!modelName.isEmpty() && !scrapedModelNames.containsKey(device)) {
-                            scrapedModelNames.put(device, modelName);
-                        }
-                    }
-                }
-                if (deviceCodenames.isEmpty()) continue;
+                // Steps 2-3: device rows of the newest release with download pages,
+                // plus the release before it. A device a new release leaves out (the
+                // Pixel 6a on Android 18) keeps getting canary builds, and the default
+                // PIF device must not vanish from Canary the day a new beta lands.
+                Map<String, String[]> rows = new java.util.LinkedHashMap<>();
+                if (!collectDeviceRows(version, rows)) continue;
+                collectDeviceRows(version - 1, rows);
+                List<String> deviceCodenames = crawlOrder(rows.keySet());
 
                 // Step 4: get Flash Tool API key (same method as PIF canary fetch)
                 String flashHtml = readUrl("https://flash.android.com");
@@ -749,6 +1048,7 @@ public final class PixelDeviceRepository {
                             // would hit the same wall, so keep what we have.
                             Log.w(TAG, "flashstation rate-limited at " + product
                                     + ", stopping crawl");
+                            sCanaryCrawlCut = true;
                             break;
                         }
 
@@ -831,15 +1131,18 @@ public final class PixelDeviceRepository {
 
                         String fingerprint = "google/" + product + "/" + device
                                 + ":CANARY/" + id + "/" + incremental + ":user/release-keys";
-                        String model = scrapedModelNames.getOrDefault(device,
-                                DEVICE_MODEL_MAP.getOrDefault(
-                                        device, "Unknown Pixel (" + device + ")"));
+                        String[] row = rows.get(device);
+                        String model = row[0] != null ? row[0] : DEVICE_MODEL_MAP.getOrDefault(
+                                device, "Unknown Pixel (" + device + ")");
 
                         profiles.add(new PixelProfile(
                                 device, model, "google", device, product,
-                                fingerprint, id, securityPatch, now, releaseDate));
+                                fingerprint, id, securityPatch, now, releaseDate,
+                                SOURCE_CANARY, Integer.parseInt(row[1]),
+                                Integer.parseInt(row[2])));
                     } catch (Exception e) {
                         Log.w(TAG, "Failed to fetch canary build for " + device + ": " + e.getMessage());
+                        sCanaryCrawlCut = true;
                     }
                 }
 
@@ -849,6 +1152,265 @@ public final class PixelDeviceRepository {
             }
         }
         return Collections.emptyList();
+    }
+
+    /**
+     * Adds the device rows of [version]'s newest QPR download pages to [rows]
+     * (codename -> {model or null, version, qpr}), keeping rows already there.
+     * The OTA and factory image pages are unioned, OTA first so its naming wins:
+     * Google doesn't always publish a device to both at the same time. No
+     * known-codename filter, so a new device is picked up as soon as it's
+     * listed. Returns whether this version had any rows.
+     */
+    private static boolean collectDeviceRows(int version, Map<String, String[]> rows) {
+        String latestHtml;
+        try {
+            latestHtml = readUrl(GOOGLE_URL + "/about/versions/" + version);
+        } catch (Exception e) {
+            return false;
+        }
+
+        // Factory image (".../download") and OTA (".../download-ota") pages, for
+        // either a QPR or the base release. Early in a cycle only the base
+        // release has pages.
+        java.util.regex.Matcher pm = java.util.regex.Pattern.compile(
+                "href=\"(/about/versions/" + version
+                + "(?:/qpr(\\d+))?/download(-ota)?)\"").matcher(latestHtml);
+        int bestQpr = -1;
+        List<String[]> pages = new ArrayList<>();
+        while (pm.find()) {
+            int qprNum = pm.group(2) == null ? 0 : Integer.parseInt(pm.group(2));
+            pages.add(new String[] { pm.group(1), String.valueOf(qprNum) });
+            if (qprNum > bestQpr) bestQpr = qprNum;
+        }
+        if (pages.isEmpty()) return false;
+
+        List<String> paths = new ArrayList<>();
+        for (String[] page : pages) {
+            if (Integer.parseInt(page[1]) != bestQpr || paths.contains(page[0])) continue;
+            if (page[0].endsWith("-ota")) paths.add(0, page[0]);
+            else paths.add(page[0]);
+        }
+
+        boolean found = false;
+        for (String path : paths) {
+            String sourceHtml;
+            try {
+                sourceHtml = readUrl(GOOGLE_URL + path);
+            } catch (Exception e) {
+                continue; // page missing/unreachable — use whichever one is left
+            }
+            java.util.regex.Matcher rm = DEVICE_ROW_PATTERN.matcher(sourceHtml);
+            while (rm.find()) {
+                found = true;
+                String device = rm.group(1).trim();
+                String modelName = rm.group(2).trim();
+                String[] row = rows.get(device);
+                if (row == null) {
+                    rows.put(device, new String[] {
+                            modelName.isEmpty() ? null : modelName,
+                            String.valueOf(version), String.valueOf(bestQpr) });
+                } else if (row[0] == null && !modelName.isEmpty()) {
+                    row[0] = modelName;
+                }
+            }
+        }
+        return found;
+    }
+
+    /**
+     * [devices] in crawl order: codenames PICKER_ORDER doesn't know yet (a
+     * just-announced Pixel), then newest generation first. Pages list the oldest
+     * devices first, so a crawl cut short by the flashstation bot wall used to
+     * lose exactly the newest series.
+     */
+    private static List<String> crawlOrder(java.util.Collection<String> devices) {
+        List<String> order = new ArrayList<>(devices);
+        Collections.sort(order, (a, b) -> Integer.compare(rank(a), rank(b)));
+        return order;
+    }
+
+    private static int rank(String codename) {
+        return PICKER_ORDER.indexOf(codename); // -1 sorts unknown codenames first
+    }
+
+    private static final java.util.regex.Pattern BETA_OTA_LINK_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "href=\"(https://dl\\.google\\.com/[^\"]*ota/([^/\"]+)_beta[^\"]*?)\"");
+    private static final java.util.regex.Pattern DEVICE_ROW_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "<tr id=\"([^\"]+)\">\\s*<td[^>]*>([^<]+)</td>",
+                    java.util.regex.Pattern.DOTALL);
+
+    /** Beta OTA link for one device, as found on a download-ota page. */
+    private static final class BetaOta {
+        final String url;
+        final String model;
+        final int version;
+        final int qpr;
+
+        BetaOta(String url, String model, int version, int qpr) {
+            this.url = url;
+            this.model = model;
+            this.version = version;
+            this.qpr = qpr;
+        }
+    }
+
+    /**
+     * Collects the newest beta OTA of every device from developer.android.com's
+     * download-ota pages: newest QPR first within a version, the newest version
+     * with any betas plus the one before it. Then reads each OTA's metadata for
+     * its fingerprint and patch level.
+     */
+    private static List<PixelProfile> fetchBetaFromNetwork() throws Exception {
+        List<Integer> knownVersions = fetchKnownVersions();
+        if (knownVersions.isEmpty()) return Collections.emptyList();
+
+        List<Integer> versions = new ArrayList<>();
+        versions.add(knownVersions.get(0) + 1);
+        versions.addAll(knownVersions);
+
+        // device -> its beta OTAs, newest first, devices in page order.
+        Map<String, List<BetaOta>> otas = new java.util.LinkedHashMap<>();
+        int firstHit = -1;
+        for (int version : versions) {
+            if (firstHit > 0 && version < firstHit - 1) break;
+
+            // QPR pages aren't always linked from the version page (a new QPR beta
+            // can go up before the link does, or be linked only by its factory image
+            // page), so probe QPR1..MAX_BETA_QPR as well as what is linked.
+            Set<Integer> qprs = new HashSet<>();
+            qprs.add(0);
+            for (int q = 1; q <= MAX_BETA_QPR; q++) qprs.add(q);
+            try {
+                java.util.regex.Matcher qm = java.util.regex.Pattern.compile(
+                        "href=\"/about/versions/" + version + "/qpr(\\d+)/download")
+                        .matcher(readUrl(GOOGLE_URL + "/about/versions/" + version));
+                while (qm.find()) qprs.add(Integer.parseInt(qm.group(1)));
+            } catch (Exception e) {
+                // No version page: the base release and probed QPRs are still tried.
+            }
+            List<Integer> qprOrder = new ArrayList<>(qprs);
+            Collections.sort(qprOrder, Collections.reverseOrder());
+
+            for (int qpr : qprOrder) {
+                String path = qpr > 0 ? version + "/qpr" + qpr : String.valueOf(version);
+                String html;
+                try {
+                    html = readUrl(GOOGLE_URL + "/about/versions/" + path + "/download-ota");
+                } catch (Exception e) {
+                    continue;
+                }
+
+                Map<String, String> names = new HashMap<>();
+                java.util.regex.Matcher rm = DEVICE_ROW_PATTERN.matcher(html);
+                while (rm.find()) {
+                    String name = rm.group(2).trim();
+                    if (!name.isEmpty()) names.putIfAbsent(rm.group(1).trim(), name);
+                }
+
+                boolean found = false;
+                int links = 0;
+                java.util.regex.Matcher om = BETA_OTA_LINK_PATTERN.matcher(html);
+                while (om.find()) {
+                    found = true;
+                    links++;
+                    String device = om.group(2);
+                    String model = names.getOrDefault(device,
+                            DEVICE_MODEL_MAP.getOrDefault(device, "Unknown Pixel (" + device + ")"));
+                    List<BetaOta> list = otas.get(device);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        otas.put(device, list);
+                    }
+                    if (list.isEmpty() || !list.get(list.size() - 1).url.equals(om.group(1))) {
+                        list.add(new BetaOta(om.group(1), model, version, qpr));
+                    }
+                }
+                Log.i(TAG, "Beta: " + links + " OTA links for Android " + version
+                        + (qpr > 0 ? " QPR" + qpr : ""));
+                if (found && firstHit < 0) firstHit = version;
+            }
+        }
+
+        long now = System.currentTimeMillis();
+        List<PixelProfile> profiles = new ArrayList<>();
+        for (Map.Entry<String, List<BetaOta>> e : otas.entrySet()) {
+            String device = e.getKey();
+            // The newest OTA whose metadata reads; an unreadable one (still
+            // uploading, a changed zip layout) no longer drops the device when an
+            // older beta of it is listed.
+            List<BetaOta> list = e.getValue();
+            for (BetaOta ota : list) {
+                PixelProfile profile = readBetaProfile(device, ota, now);
+                if (profile != null) {
+                    if (ota != list.get(0)) {
+                        BetaOta newest = list.get(0);
+                        Log.w(TAG, "Using an older beta for " + device + " (Android "
+                                + ota.version + (ota.qpr > 0 ? " QPR" + ota.qpr : "")
+                                + "), Android " + newest.version
+                                + (newest.qpr > 0 ? " QPR" + newest.qpr : "")
+                                + " couldn't be read");
+                    }
+                    profiles.add(profile);
+                    break;
+                }
+            }
+        }
+        return profiles;
+    }
+
+    /** Beta profile from [ota]'s metadata, or null when it can't be read. */
+    private static PixelProfile readBetaProfile(String device, BetaOta ota, long now) {
+        try {
+            String metadata = readOtaMetadata(ota.url);
+            String fingerprint = metadataValue(metadata, "post-build");
+            String securityPatch = metadataValue(metadata, "post-security-patch-level");
+            if (securityPatch == null) {
+                securityPatch = metadataValue(metadata, "security-patch-level");
+            }
+            if (fingerprint == null || securityPatch == null
+                    || !isValidFingerprint(fingerprint)) {
+                Log.w(TAG, "No usable OTA metadata for " + device + " beta (Android "
+                        + ota.version + (ota.qpr > 0 ? " QPR" + ota.qpr : "") + ")");
+                return null;
+            }
+            String[] parts = fingerprint.split("/");
+            String buildId = parts.length > 3 ? parts[3] : "";
+            return new PixelProfile(
+                    device, ota.model, "google", device, device + "_beta",
+                    fingerprint, buildId, securityPatch, now, null,
+                    SOURCE_BETA, ota.version, ota.qpr);
+        } catch (Exception ex) {
+            Log.w(TAG, "Failed to read beta OTA for " + device + ": " + ex.getMessage());
+            return null;
+        }
+    }
+
+    /** Value of "[key]=..." in an OTA metadata file, or null. */
+    private static String metadataValue(String metadata, String key) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "(?m)^" + java.util.regex.Pattern.quote(key) + "=(.*)$").matcher(metadata);
+        if (!m.find()) return null;
+        String value = m.group(1).trim();
+        return value.isEmpty() ? null : value;
+    }
+
+    /** Android versions linked from developer.android.com/about/versions, newest first. */
+    private static List<Integer> fetchKnownVersions() throws Exception {
+        String versionsHtml = readUrl(GOOGLE_URL + "/about/versions");
+        List<Integer> knownVersions = new ArrayList<>();
+        java.util.regex.Matcher vm = java.util.regex.Pattern.compile(
+                "https://developer\\.android\\.com/about/versions/(\\d+)")
+                .matcher(versionsHtml);
+        Set<Integer> seen = new HashSet<>();
+        while (vm.find()) {
+            int v = Integer.parseInt(vm.group(1));
+            if (seen.add(v)) knownVersions.add(v);
+        }
+        Collections.sort(knownVersions, Collections.reverseOrder());
+        return knownVersions;
     }
 
     private static final java.util.regex.Pattern FLASH_API_KEY_PATTERN =
@@ -1015,6 +1577,180 @@ public final class PixelDeviceRepository {
             case "nov": return "11";
             default:    return "12";
         }
+    }
+
+    /**
+     * Text of the metadata entry of the OTA zip at [url]. Reads the start of the zip
+     * first, which is enough while the entry is the first one and stored. Otherwise
+     * it finds the entry through the central directory with range requests, so it
+     * doesn't matter where in the zip the entry is or whether it is deflated.
+     */
+    private static String readOtaMetadata(String url) throws Exception {
+        String head = fetchPartialUrl(url, OTA_METADATA_BYTES);
+        if (head.contains("post-build=")) return head;
+        Log.i(TAG, "OTA metadata isn't at the start of " + url + ", reading its zip index");
+
+        long[] total = new long[1];
+        byte[] tail = fetchRange(url, -1, OTA_TAIL_BYTES, total);
+        long tailStart = total[0] - tail.length;
+
+        // End of central directory record, searched backwards past any zip comment.
+        int eocd = -1;
+        for (int i = tail.length - 22; i >= 0; i--) {
+            if (le32(tail, i) == 0x06054b50L) {
+                eocd = i;
+                break;
+            }
+        }
+        if (eocd < 0) throw new java.io.IOException("No zip end record");
+        long cdSize = le32(tail, eocd + 12);
+        long cdOffset = le32(tail, eocd + 16);
+        if (cdOffset == 0xffffffffL || cdSize == 0xffffffffL) {
+            // Zip64: the locator sits right before the end record.
+            int loc = eocd - 20;
+            if (loc < 0 || le32(tail, loc) != 0x07064b50L) {
+                throw new java.io.IOException("No zip64 locator");
+            }
+            long rec64 = le64(tail, loc + 8) - tailStart;
+            int rec = rec64 < 0 || rec64 > tail.length ? -1 : (int) rec64;
+            if (rec < 0 || rec + 56 > tail.length || le32(tail, rec) != 0x06064b50L) {
+                throw new java.io.IOException("zip64 end record out of range");
+            }
+            cdSize = le64(tail, rec + 40);
+            cdOffset = le64(tail, rec + 48);
+        }
+        if (cdSize <= 0 || cdSize > OTA_MAX_RANGE_BYTES) {
+            throw new java.io.IOException("Central directory size " + cdSize);
+        }
+
+        byte[] cd;
+        int cdPos;
+        if (cdOffset >= tailStart && cdOffset + cdSize <= total[0]) {
+            cd = tail;
+            cdPos = (int) (cdOffset - tailStart);
+        } else {
+            cd = fetchRange(url, cdOffset, (int) cdSize, null);
+            cdPos = 0;
+        }
+        int cdEnd = (int) Math.min(cd.length, cdPos + cdSize);
+
+        for (int p = cdPos; p + 46 <= cdEnd && le32(cd, p) == 0x02014b50L; ) {
+            int method = le16(cd, p + 10);
+            long compSize = le32(cd, p + 20);
+            long size = le32(cd, p + 24);
+            int nameLen = le16(cd, p + 28);
+            int extraLen = le16(cd, p + 30);
+            int commentLen = le16(cd, p + 32);
+            long localOffset = le32(cd, p + 42);
+            String name = new String(cd, p + 46, nameLen, StandardCharsets.UTF_8);
+            if (OTA_METADATA_ENTRY.equals(name)) {
+                // Zip64 extra field: only the 0xffffffff fields are in it, in this order.
+                int x = p + 46 + nameLen;
+                int xEnd = x + extraLen;
+                while (x + 4 <= xEnd) {
+                    int id = le16(cd, x);
+                    int len = le16(cd, x + 2);
+                    if (id == 0x0001) {
+                        int q = x + 4;
+                        if (size == 0xffffffffL) { size = le64(cd, q); q += 8; }
+                        if (compSize == 0xffffffffL) { compSize = le64(cd, q); q += 8; }
+                        if (localOffset == 0xffffffffL) localOffset = le64(cd, q);
+                        break;
+                    }
+                    x += 4 + len;
+                }
+                if (compSize > OTA_MAX_RANGE_BYTES || size > OTA_MAX_RANGE_BYTES) {
+                    throw new java.io.IOException("Metadata entry too large");
+                }
+                // Local header is 30 bytes plus its own name and extra, which can
+                // differ from the central directory's.
+                byte[] local = fetchRange(url, localOffset, 30 + 1024 + (int) compSize, null);
+                if (le32(local, 0) != 0x04034b50L) {
+                    throw new java.io.IOException("Bad local header");
+                }
+                int dataStart = 30 + le16(local, 26) + le16(local, 28);
+                if (dataStart + compSize > local.length) {
+                    local = fetchRange(url, localOffset, dataStart + (int) compSize, null);
+                }
+                byte[] data;
+                if (method == 0) {
+                    data = Arrays.copyOfRange(local, dataStart, dataStart + (int) compSize);
+                } else if (method == 8) {
+                    java.util.zip.Inflater inflater = new java.util.zip.Inflater(true);
+                    try {
+                        inflater.setInput(local, dataStart, (int) compSize);
+                        data = new byte[(int) size];
+                        int n = 0;
+                        while (n < data.length && !inflater.finished()) {
+                            int r = inflater.inflate(data, n, data.length - n);
+                            if (r == 0 && (inflater.needsInput() || inflater.needsDictionary())) {
+                                break;
+                            }
+                            n += r;
+                        }
+                        if (n != data.length) throw new java.io.IOException("Short inflate");
+                    } finally {
+                        inflater.end();
+                    }
+                } else {
+                    throw new java.io.IOException("Unsupported zip method " + method);
+                }
+                return new String(data, StandardCharsets.UTF_8);
+            }
+            p += 46 + nameLen + extraLen + commentLen;
+        }
+        throw new java.io.IOException("No " + OTA_METADATA_ENTRY + " in zip");
+    }
+
+    /**
+     * [length] bytes at [start] of [url], or its last [length] bytes when [start] is
+     * negative. Puts the file's total size in [total] when given. Fails rather than
+     * reading the whole file when the server ignores the range.
+     */
+    private static byte[] fetchRange(String url, long start, int length, long[] total)
+            throws Exception {
+        java.net.HttpURLConnection conn =
+                (java.net.HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(15000);
+        conn.setRequestProperty("Range", start < 0
+                ? "bytes=-" + length
+                : "bytes=" + start + "-" + (start + length - 1));
+        try {
+            if (conn.getResponseCode() != 206) {
+                throw new java.io.IOException("Range not served (" + conn.getResponseCode() + ")");
+            }
+            if (total != null) {
+                String range = conn.getHeaderField("Content-Range");
+                int slash = range != null ? range.lastIndexOf('/') : -1;
+                if (slash < 0) throw new java.io.IOException("No Content-Range");
+                total[0] = Long.parseLong(range.substring(slash + 1).trim());
+            }
+            try (InputStream input = conn.getInputStream()) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(
+                        Math.min(length, OTA_MAX_RANGE_BYTES));
+                byte[] buf = new byte[8192];
+                int r;
+                while (out.size() < length && (r = input.read(buf)) != -1) {
+                    out.write(buf, 0, Math.min(r, length - out.size()));
+                }
+                return out.toByteArray();
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static int le16(byte[] b, int i) {
+        return (b[i] & 0xff) | (b[i + 1] & 0xff) << 8;
+    }
+
+    private static long le32(byte[] b, int i) {
+        return (le16(b, i) | (long) le16(b, i + 2) << 16) & 0xffffffffL;
+    }
+
+    private static long le64(byte[] b, int i) {
+        return le32(b, i) | le32(b, i + 4) << 32;
     }
 
     private static String fetchPartialUrl(String url, int maxBytes) throws Exception {

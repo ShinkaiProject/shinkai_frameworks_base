@@ -12,11 +12,15 @@ import java.io.FileInputStream;
 import android.os.Build;
 import android.security.KeyStore2;
 import android.security.KeyStoreException;
+import android.system.keystore2.Domain;
+import android.system.keystore2.KeyDescriptor;
+import android.system.keystore2.KeyEntryResponse;
 import android.os.SystemProperties;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Log;
 
+import com.android.internal.org.bouncycastle.asn1.ASN1Enumerated;
 import com.android.internal.org.bouncycastle.asn1.ASN1InputStream;
 import com.android.internal.org.bouncycastle.asn1.ASN1OctetString;
 import com.android.internal.org.bouncycastle.asn1.ASN1Sequence;
@@ -49,6 +53,8 @@ public final class AttestationUtils {
     private static volatile boolean sBootKeyFallback;
     private static volatile boolean sBootHashFallback;
     private static volatile int sKeyMintAidlVersion;
+    private static volatile int sKeymasterHidlVersion;
+    private static volatile boolean sBootHashExtractionInProgress = false;
 
     private AttestationUtils() {}
 
@@ -215,6 +221,11 @@ public final class AttestationUtils {
     public static byte[] getBootHash() {
         byte[] hash = sBootHash;
         if (!isNullOrZeroBootHash(hash)) return hash;
+        if (sBootHashExtractionInProgress) {
+            byte[] fallback = deriveBootHashFromKeybox();
+            if (fallback != null) return fallback;
+            return generateRandomBytes(32);
+        }
         synchronized (AttestationUtils.class) {
             hash = sBootHash;
             if (isNullOrZeroBootHash(hash)) {
@@ -253,66 +264,92 @@ public final class AttestationUtils {
         if (!isNullOrZeroBootHash(hash)) {
             sBootHash = hash;
             Log.i(TAG, "initBootHash: Boot hash loaded from disk: " + bytesToHex(hash));
-            return;
-        }
-        Log.i(TAG, "initBootHash: No prop or disk state, attempting TEE extraction");
-        hash = extractBootHashFromTee();
-        if (!isNullOrZeroBootHash(hash)) {
-            sBootHashFallback = false;
-            sBootHash = hash;
-            writePersisted(HBK_FILE, hash);
-            Log.i(TAG, "initBootHash: TEE extraction successful, setting prop");
-            setVbmetaDigestProp(bytesToHex(hash));
         } else {
-            hash = deriveBootHashFromKeybox();
-            if (hash != null) {
-                sBootHashFallback = true;
+            Log.i(TAG, "initBootHash: No prop or disk state, attempting TEE extraction");
+            hash = extractBootHashFromTee();
+            if (!isNullOrZeroBootHash(hash)) {
+                sBootHashFallback = false;
                 sBootHash = hash;
-                Log.w(TAG, "initBootHash: TEE extraction failed, using keybox-derived boot hash");
+                writePersisted(HBK_FILE, hash);
+                Log.i(TAG, "initBootHash: TEE extraction successful");
             } else {
-                Log.e(TAG, "initBootHash: Failed to extract boot hash from TEE");
+                Log.i(TAG, "initBootHash: TEE extraction failed, attempting keybox");
+                hash = deriveBootHashFromKeybox();
+                if (hash != null) {
+                    sBootHashFallback = true;
+                    Log.w(TAG, "initBootHash: TEE extraction failed, using keybox-derived boot hash");
+                } else {
+                    Log.w(TAG, "initBootHash: Keybox derivation failed, using random bytes");
+                    hash = generateRandomBytes(32);
+                    sBootHashFallback = false;
+                    writePersisted(HBK_FILE, hash);
+                }
+                sBootHash = hash;
             }
         }
+        Log.i(TAG, "initBootHash: hash extracted/generated, setting prop");
+        setVbmetaDigestProp(bytesToHex(hash));
     }
 
     private static void setVbmetaDigestProp(String digest) {
+        final String prop = "ro.boot.vbmeta.digest";
+        if (digest == null || !digest.matches("[0-9a-fA-F]{64}")) {
+            Log.e(TAG, "Rejecting invalid verified-boot digest format");
+            return;
+        }
         try {
-            SystemProperties.set("ro.boot.vbmeta.digest", digest);
-            Log.i(TAG, "Set ro.boot.vbmeta.digest property to TEE boot hash");
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to set vbmeta.digest property", e);
+            SystemProperties.set(prop, digest.toLowerCase(java.util.Locale.ROOT));
+            String observed = SystemProperties.get(prop, "");
+            if (observed.equalsIgnoreCase(digest)) {
+                Log.i(TAG, "Verified-boot digest property update confirmed");
+            } else {
+                Log.e(TAG, "Verified-boot digest write returned but property read-back "
+                        + "did not match; length=" + observed.length());
+            }
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Unable to publish TEE-provided digest to " + prop, e);
         }
     }
 
     private static byte[] extractBootHashFromTee() {
+        if (sBootHashExtractionInProgress) {
+            return null;
+        }
+        sBootHashExtractionInProgress = true;
         final String alias = "trickystore_attestation_key";
         KeyStore ks = null;
         try {
             ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
-            // A stale probe must never influence the next probe's result.
             if (ks.containsAlias(alias)) ks.deleteEntry(alias);
 
+            byte[] challenge = generateRandomBytes(32);
             KeyPairGenerator kpg = KeyPairGenerator.getInstance(
                     KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
             KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(alias,
                     KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
                     .setDigests(KeyProperties.DIGEST_SHA256)
-                    .setAttestationChallenge(new byte[32])
+                    .setAttestationChallenge(challenge)
                     .build();
             kpg.initialize(spec);
             kpg.generateKeyPair();
 
-            java.security.cert.Certificate[] chain = ks.getCertificateChain(alias);
-            if (chain == null || chain.length == 0
-                    || !(chain[0] instanceof X509Certificate)) {
-                Log.w(TAG, "TEE probe did not return an X.509 leaf");
+            KeyDescriptor descriptor = new KeyDescriptor();
+            descriptor.alias = alias;
+            descriptor.domain = Domain.APP;
+            descriptor.nspace = KeyProperties.NAMESPACE_APPLICATION;
+            descriptor.blob = null;
+            KeyEntryResponse entry = KeyStore2.getInstance().getKeyEntry(descriptor);
+            if (entry == null || entry.metadata == null
+                    || entry.metadata.certificate == null) {
+                Log.w(TAG, "TEE probe returned no Keystore2 certificate metadata");
                 return null;
             }
-            byte[] extValue = ((X509Certificate) chain[0]).getExtensionValue(
-                    "1.3.6.1.4.1.11129.2.1.17");
+            X509Certificate leaf = (X509Certificate) CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(entry.metadata.certificate));
+            byte[] extValue = leaf.getExtensionValue("1.3.6.1.4.1.11129.2.1.17");
             if (extValue == null) {
-                Log.w(TAG, "TEE probe leaf has no attestation extension");
+                Log.w(TAG, "TEE probe leaf lacks an attestation extension");
                 return null;
             }
 
@@ -322,32 +359,52 @@ public final class AttestationUtils {
                         new ASN1InputStream(octet.getOctets())) {
                     ASN1Sequence description = ASN1Sequence.getInstance(
                             descriptionStream.readObject());
-                    if (description.size() < 8) return null;
+                    if (description.size() < 8) {
+                        Log.w(TAG, "TEE probe produced an incomplete KeyDescription");
+                        return null;
+                    }
+                    int attestationLevel = ASN1Enumerated.getInstance(
+                            description.getObjectAt(1)).getValue().intValue();
+                    int keymasterLevel = ASN1Enumerated.getInstance(
+                            description.getObjectAt(3)).getValue().intValue();
+                    if ((attestationLevel != 1 && attestationLevel != 2)
+                            || (keymasterLevel != 1 && keymasterLevel != 2)) {
+                        Log.w(TAG, "TEE probe was not hardware attested, attestationLevel="
+                                + attestationLevel + ", keymasterLevel=" + keymasterLevel);
+                        return null;
+                    }
+                    byte[] attestedChallenge = ASN1OctetString.getInstance(
+                            description.getObjectAt(4)).getOctets();
+                    if (!MessageDigest.isEqual(challenge, attestedChallenge)) {
+                        Log.w(TAG, "TEE probe attestation challenge mismatch");
+                        return null;
+                    }
                     ASN1Sequence tee = ASN1Sequence.getInstance(description.getObjectAt(7));
                     for (int i = 0; i < tee.size(); i++) {
                         ASN1TaggedObject tagged = ASN1TaggedObject.getInstance(tee.getObjectAt(i));
                         if (tagged.getTagNo() != 704) continue;
                         ASN1Sequence rootOfTrust = ASN1Sequence.getInstance(
                                 tagged.getBaseObject());
-                        // The fourth RootOfTrust element is optional on older Keymaster.
                         if (rootOfTrust.size() < 4) {
-                            Log.i(TAG, "Older Keymaster attestation has no verifiedBootHash");
+                            Log.i(TAG, "TEE reports legacy RootOfTrust without verifiedBootHash");
                             return null;
                         }
                         byte[] hash = ASN1OctetString.getInstance(
                                 rootOfTrust.getObjectAt(3)).getOctets();
                         if (hash.length != 32) {
-                            Log.w(TAG, "Unexpected verifiedBootHash length: " + hash.length);
+                            Log.w(TAG, "TEE returned unexpected verifiedBootHash length: "
+                                    + hash.length);
                             return null;
                         }
+                        Log.i(TAG, "TEE probe returned a hardware-level verifiedBootHash");
                         return hash;
                     }
                 }
             }
-            Log.w(TAG, "TEE attestation did not expose a RootOfTrust");
+            Log.w(TAG, "TEE probe contained no RootOfTrust tag");
             return null;
         } catch (Exception e) {
-            Log.w(TAG, "TEE boot hash probe failed", e);
+            Log.w(TAG, "TEE boot hash probe failed; RKP provisioning may be unavailable", e);
             return null;
         } finally {
             if (ks != null) {
@@ -357,6 +414,7 @@ public final class AttestationUtils {
                     Log.w(TAG, "Failed to remove temporary TEE probe key", e);
                 }
             }
+            sBootHashExtractionInProgress = false;
         }
     }
 
@@ -375,6 +433,12 @@ public final class AttestationUtils {
     }
 
     public static int getOsVersion() {
+        // Track the (spoofed) platform release so the attested OS version matches the
+        // build the device reports. Prefer the PIF-spoofed field: the post-processor
+        // builds this leaf in system_server, where Build.VERSION is unspoofed.
+        Integer fromRelease = osVersionFromRelease(
+                spoofedBuildField("RELEASE", Build.VERSION.RELEASE));
+        if (fromRelease != null) return fromRelease;
         switch (Build.VERSION.SDK_INT) {
             case Build.VERSION_CODES.Q: return 100000;
             case Build.VERSION_CODES.R: return 110000;
@@ -387,46 +451,148 @@ public final class AttestationUtils {
         }
     }
 
+    private static Integer osVersionFromRelease(String release) {
+        if (release == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^(\\d{1,2})(?:\\.(\\d{1,2}))?").matcher(release.trim());
+        if (!m.find()) return null;
+        int major = Integer.parseInt(m.group(1));
+        int minor = m.group(2) != null ? Integer.parseInt(m.group(2)) : 0;
+        return major < 1 || major > 99 ? null : major * 10000 + minor * 100;
+    }
+
+    private static String spoofedBuildField(String key, String fallback) {
+        try {
+            String spoofed = android.security.pif.PlayIntegritySpoofService
+                    .getInstance().getSpoofedBuildField(key);
+            if (spoofed != null && !spoofed.isEmpty()) return spoofed;
+        } catch (Throwable ignored) {
+        }
+        return fallback;
+    }
+
     public static int getAttestVersion() {
-        final int sdkVersion = getSdkAttestVersion();
         final int halVersion = getKeyMintAidlVersion();
-        if (halVersion > 0 && sdkVersion >= 100) {
-            return Math.min(sdkVersion, halVersion * 100);
+        if (halVersion > 0) {
+            // KeyMint AIDL backend. Keybox leaves are KeyMint-shaped; cap at 3.0
+            // since a v400+ leaf needs a build-matching module hash a spoofed
+            // device cannot reproduce.
+            return Math.max(100, Math.min(halVersion * 100, 300));
         }
-        final int firstApiLevel = SystemProperties.getInt("ro.product.first_api_level", -1);
-        if (firstApiLevel > 0) {
-            return apiLevelToAttestVersion(firstApiLevel);
-        }
-        return sdkVersion;
+        // Legacy Keymaster HIDL backend (no KeyMint AIDL HAL): report its
+        // pre-KeyMint attestation version so the key is read as Keymaster, not a
+        // modern KeyMint whose crypto contract (MGF1 digests, etc.) the TEE
+        // cannot honour.
+        final int hidlKm = getKeymasterHidlVersion();
+        if (hidlKm >= 40) return 4;
+        if (hidlKm >= 30) return 3;
+        return 4;
     }
 
     public static int getKeymasterVersion() {
         int attestVersion = getAttestVersion();
+        if (attestVersion < 100) {
+            int hidlKm = getKeymasterHidlVersion();
+            if (hidlKm > 0) return hidlKm;
+        }
         return attestVersion == 4 ? 41 : attestVersion;
     }
 
-    private static int getSdkAttestVersion() {
-        return apiLevelToAttestVersion(Build.VERSION.SDK_INT);
+    private static int getKeymasterHidlVersion() {
+        int cached = sKeymasterHidlVersion;
+        if (cached != 0) return cached;
+        synchronized (AttestationUtils.class) {
+            cached = sKeymasterHidlVersion;
+            if (cached != 0) return cached;
+            int detected = findVintfKeymasterHidlVersion();
+            if (detected < 1) detected = findDeclaredKeymasterHidlVersion();
+            sKeymasterHidlVersion = detected > 0 ? detected : -1;
+            return sKeymasterHidlVersion;
+        }
     }
 
-    private static int apiLevelToAttestVersion(int apiLevel) {
-        switch (apiLevel) {
-            case 29:
-            case 30:
-                return 4;
-            case 31:
-            case 32:
-                return 100;
-            case 33:
-                return 200;
-            case 34:
-            case 35:
-                return 300;
-            case 36:
-                return 400;
-            default:
-                return apiLevel >= 37 ? 500 : 400;
+    private static int findVintfKeymasterHidlVersion() {
+        try {
+            String[] entries = VintfObject.getHalNamesAndVersions();
+            if (entries == null) return -1;
+            int best = -1;
+            for (String entry : entries) {
+                if (entry == null) continue;
+                String prefix = "android.hardware.keymaster@";
+                if (!entry.startsWith(prefix)) continue;
+                String ver = entry.substring(prefix.length());
+                if (ver.startsWith("4.1")) best = Math.max(best, 41);
+                else if (ver.startsWith("4.0")) best = Math.max(best, 40);
+                else if (ver.startsWith("3.0")) best = Math.max(best, 30);
+            }
+            return best;
+        } catch (RuntimeException | LinkageError e) {
+            return -1;
         }
+    }
+
+    private static int findDeclaredKeymasterHidlVersion() {
+        final String[] dirs = {
+                "/vendor/etc/vintf", "/odm/etc/vintf",
+                "/system/etc/vintf", "/system_ext/etc/vintf"
+        };
+        int best = -1;
+        for (String dir : dirs) {
+            best = Math.max(best,
+                    readKeymasterHidlFromManifest(new File(dir, "manifest.xml")));
+            File[] fragments = new File(dir, "manifest").listFiles();
+            if (fragments == null) continue;
+            for (File fragment : fragments) {
+                if (fragment.isFile() && fragment.getName().endsWith(".xml")) {
+                    best = Math.max(best, readKeymasterHidlFromManifest(fragment));
+                }
+            }
+        }
+        return best;
+    }
+
+    private static int readKeymasterHidlFromManifest(File file) {
+        if (!file.isFile()) return -1;
+        int best = -1;
+        try (FileInputStream stream = new FileInputStream(file)) {
+            XmlPullParser parser = Xml.newPullParser();
+            parser.setInput(stream, "UTF-8");
+            boolean inKmHal = false;
+            String halName = null;
+            int ver = -1;
+            for (int event = parser.getEventType(); event != XmlPullParser.END_DOCUMENT;
+                    event = parser.next()) {
+                if (event == XmlPullParser.START_TAG) {
+                    String tag = parser.getName();
+                    if ("hal".equals(tag)) {
+                        String format = parser.getAttributeValue(null, "format");
+                        inKmHal = format == null || "hidl".equals(format);
+                        halName = null;
+                        ver = -1;
+                    } else if (inKmHal && "name".equals(tag)) {
+                        String text = parser.nextText().trim();
+                        if (halName == null) halName = text;
+                    } else if (inKmHal && "version".equals(tag)) {
+                        String v = parser.nextText().trim();
+                        if ("4.1".equals(v)) ver = Math.max(ver, 41);
+                        else if ("4.0".equals(v)) ver = Math.max(ver, 40);
+                        else if ("3.0".equals(v)) ver = Math.max(ver, 30);
+                    } else if (inKmHal && "fqname".equals(tag)) {
+                        String fq = parser.nextText().trim();
+                        if (fq.startsWith("@4.1::")) ver = Math.max(ver, 41);
+                        else if (fq.startsWith("@4.0::")) ver = Math.max(ver, 40);
+                        else if (fq.startsWith("@3.0::")) ver = Math.max(ver, 30);
+                    }
+                } else if (event == XmlPullParser.END_TAG && "hal".equals(parser.getName())) {
+                    if (inKmHal && "android.hardware.keymaster".equals(halName) && ver > 0) {
+                        best = Math.max(best, ver);
+                    }
+                    inKmHal = false;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return best;
     }
 
     private static int getKeyMintAidlVersion() {
@@ -620,7 +786,7 @@ public final class AttestationUtils {
             Integer parsed = parsePatchLevel(level.system, isLong);
             if (parsed != null) return parsed;
         }
-        return convertPatchLevel(Build.VERSION.SECURITY_PATCH, isLong);
+        return getFallbackPatchLevel(isLong);
     }
 
     private static int getVendorPatchLevelFromConfig(
@@ -629,7 +795,7 @@ public final class AttestationUtils {
             Integer parsed = parsePatchLevel(level.vendor, isLong);
             if (parsed != null) return parsed;
         }
-        return convertPatchLevel(Build.VERSION.SECURITY_PATCH, isLong);
+        return getFallbackPatchLevel(isLong);
     }
 
     private static int getBootPatchLevelFromConfig(
@@ -638,7 +804,7 @@ public final class AttestationUtils {
             Integer parsed = parsePatchLevel(level.boot, isLong);
             if (parsed != null) return parsed;
         }
-        return convertPatchLevel(Build.VERSION.SECURITY_PATCH, isLong);
+        return getFallbackPatchLevel(isLong);
     }
 
     public static int getPatchLevel(boolean isLong) {
@@ -705,6 +871,22 @@ public final class AttestationUtils {
                 && day <= java.time.YearMonth.of(year, month).lengthOfMonth();
     }
 
+    private static int getFallbackPatchLevel(boolean isLong) {
+        // Match the (spoofed) build security patch so the attested level agrees with the
+        // OS the device reports; the current month is only a last resort. Prefer the PIF
+        // field: the post-processor runs in system_server where props are unspoofed.
+        String patch = spoofedBuildField("SECURITY_PATCH",
+                SystemProperties.get("ro.build.version.security_patch", ""));
+        if (patch != null && !patch.isEmpty()) {
+            Integer parsed = parsePatchLevel(patch, isLong);
+            if (parsed != null) return parsed;
+        }
+        java.time.YearMonth now = java.time.YearMonth.now(java.time.ZoneOffset.UTC);
+        int year = now.getYear();
+        int month = now.getMonthValue();
+        return isLong ? year * 10000 + month * 100 + 5 : year * 100 + month;
+    }
+
     public static int convertPatchLevel(String patchString, boolean isLong) {
         try {
             String[] parts = patchString.split("-");
@@ -719,12 +901,10 @@ public final class AttestationUtils {
         } catch (Exception e) {
             // Falls through to the current date below.
         }
+        // An unparseable patch string must not silently attest a stale 202404 date; fall
+        // back to the current month so a blank/absent value still passes STRONG integrity.
         Log.e(TAG, "Invalid patch level format: " + patchString);
-        java.util.Calendar now = java.util.Calendar.getInstance(
-                java.util.TimeZone.getTimeZone("UTC"));
-        int year = now.get(java.util.Calendar.YEAR);
-        int month = now.get(java.util.Calendar.MONTH) + 1;
-        return isLong ? year * 10000 + month * 100 + 1 : year * 100 + month;
+        return getFallbackPatchLevel(isLong);
     }
 
     public static byte[] computeModuleHash() {

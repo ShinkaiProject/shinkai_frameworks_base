@@ -389,8 +389,10 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
                 || packageName.startsWith("com.libremobileos.")
                 || packageName.startsWith("com.crdroid.")
                 || packageName.startsWith("com.android.axion.")
+                || packageName.startsWith("com.axion.")
                 || packageName.startsWith("co.aospa.")
                 || packageName.startsWith("io.chaldeaprjkt.")
+                || packageName.startsWith("org.calyxos.")
                 || packageName.startsWith("org.evolution.")
                 || packageName.startsWith("org.lunaris.")
                 || packageName.startsWith("org.omnirom.")
@@ -407,6 +409,11 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
         }
         final int callingAppId = UserHandle.getAppId(callingUid);
         if (callingAppId < Process.FIRST_APPLICATION_UID) {
+            return false;
+        }
+        final PackageStateInternal targetSetting =
+                snapshot.getPackageStateInternal(targetPackageName, Process.SYSTEM_UID);
+        if (targetSetting != null && targetSetting.getAppId() == callingAppId) {
             return false;
         }
         final Pair<PackageStateInternal, SharedUserApi> p =
