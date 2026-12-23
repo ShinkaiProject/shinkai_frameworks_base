@@ -25,6 +25,7 @@ import android.app.usage.NetworkStatsManager;
 import android.content.Context;
 import android.net.NetworkPolicy;
 import android.net.NetworkPolicyManager;
+import android.net.NetworkStats;
 import android.net.NetworkTemplate;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
@@ -36,6 +37,9 @@ import com.android.internal.R;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.util.ArrayUtils;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Iterator;
 import java.util.Locale;
@@ -48,6 +52,10 @@ public class DataUsageController {
     private static final java.util.Formatter PERIOD_FORMATTER = new java.util.Formatter(
             PERIOD_BUILDER, Locale.getDefault());
     private static final long MB_IN_BYTES = 1024 * 1024;
+
+    public static final int DATA_USAGE_CYCLE_1_DAY = 0;
+    public static final int DATA_USAGE_CYCLE_2_DAYS = 1;
+    public static final int DATA_USAGE_CYCLE_1_MONTH = 2;
 
     private final Context mContext;
     private final NetworkPolicyManager mPolicyManager;
@@ -129,6 +137,81 @@ public class DataUsageController {
             usage.carrier = mNetworkController.getMobileDataNetworkName();
         }
         return usage;
+    }
+
+    /**
+     * Returns data usage for the given template over the selected reset cycle.
+     *
+     * @param template the network template to retrieve the network history
+     * @param cycle one of {@link #DATA_USAGE_CYCLE_1_DAY}, {@link #DATA_USAGE_CYCLE_2_DAYS}
+     *              or {@link #DATA_USAGE_CYCLE_1_MONTH}
+     */
+    public DataUsageInfo getPeriodDataUsageInfo(NetworkTemplate template, int cycle) {
+        final NetworkPolicy policy = findNetworkPolicy(template);
+        final long end = System.currentTimeMillis();
+        final long start = getCycleStartMillis(cycle, end);
+        final long totalBytes = getUsageLevel(template, start, end);
+        if (totalBytes < 0L) {
+            return warn("no entry data");
+        }
+        final DataUsageInfo usage = new DataUsageInfo();
+        usage.startDate = start;
+        usage.usageLevel = totalBytes;
+        usage.period = formatDateRange(start, end);
+        usage.cycleStart = start;
+        usage.cycleEnd = end;
+
+        if (policy != null) {
+            usage.limitLevel = policy.limitBytes > 0 ? policy.limitBytes : 0;
+            usage.warningLevel = policy.warningBytes > 0 ? policy.warningBytes : 0;
+        } else {
+            usage.warningLevel = getDefaultWarningLevel();
+        }
+        if (mNetworkController != null) {
+            usage.carrier = mNetworkController.getMobileDataNetworkName();
+        }
+        return usage;
+    }
+
+    /**
+     * Returns mobile data usage for the default subscription over the selected reset cycle.
+     */
+    public DataUsageInfo getMobileDataUsageInfo(int cycle) {
+        final NetworkTemplate template = new NetworkTemplate.Builder(NetworkTemplate.MATCH_MOBILE)
+                .setMeteredness(NetworkStats.METERED_YES)
+                .build();
+        return getPeriodDataUsageInfo(template, cycle);
+    }
+
+    /**
+     * Returns Wi-Fi data usage over the selected reset cycle.
+     */
+    public DataUsageInfo getWifiDataUsageInfo(int cycle) {
+        final NetworkTemplate template = new NetworkTemplate.Builder(NetworkTemplate.MATCH_WIFI)
+                .build();
+        return getPeriodDataUsageInfo(template, cycle);
+    }
+
+    /**
+     * Returns the start of the current reset cycle in milliseconds since the epoch.
+     */
+    public static long getCycleStartMillis(int cycle, long now) {
+        final ZoneId zone = ZoneId.systemDefault();
+        final LocalDate today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        final LocalDate startDate;
+        switch (cycle) {
+            case DATA_USAGE_CYCLE_2_DAYS:
+                startDate = LocalDate.ofEpochDay(Math.floorDiv(today.toEpochDay(), 2L) * 2L);
+                break;
+            case DATA_USAGE_CYCLE_1_MONTH:
+                startDate = today.withDayOfMonth(1);
+                break;
+            case DATA_USAGE_CYCLE_1_DAY:
+            default:
+                startDate = today;
+                break;
+        }
+        return startDate.atStartOfDay(zone).toInstant().toEpochMilli();
     }
 
     /**

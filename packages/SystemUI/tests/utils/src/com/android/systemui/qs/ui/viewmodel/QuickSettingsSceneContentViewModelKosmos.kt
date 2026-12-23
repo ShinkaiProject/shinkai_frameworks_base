@@ -16,6 +16,7 @@
 
 package com.android.systemui.qs.ui.viewmodel
 
+import com.android.systemui.haptics.vibratorHelper
 import com.android.systemui.keyguard.ui.transitions.blurConfig
 import com.android.systemui.kosmos.Kosmos
 import com.android.systemui.kosmos.Kosmos.Fixture
@@ -25,7 +26,10 @@ import com.android.systemui.qs.footerActionsViewModelFactory
 import com.android.systemui.scene.domain.interactor.sceneInteractor
 import com.android.systemui.shade.domain.interactor.shadeModeInteractor
 import com.android.systemui.shade.ui.viewmodel.shadeHeaderViewModelFactory
+import com.android.systemui.volume.domain.interactor.audioVolumeInteractor
+import com.android.systemui.volume.panel.component.volume.slider.ui.viewmodel.audioStreamSliderViewModelFactory
 import com.android.systemui.window.domain.interactor.windowRootViewBlurInteractor
+import kotlinx.coroutines.CoroutineScope
 
 val Kosmos.quickSettingsSceneContentViewModel by Fixture {
     QuickSettingsSceneContentViewModel(
@@ -38,12 +42,18 @@ val Kosmos.quickSettingsSceneContentViewModel by Fixture {
         mainDispatcher = testDispatcher,
         windowRootViewBlurInteractor = windowRootViewBlurInteractor,
         blurConfig = blurConfig,
+        audioStreamSliderViewModelFactory = audioStreamSliderViewModelFactory,
+        audioVolumeInteractor = audioVolumeInteractor,
+        vibratorHelper = vibratorHelper,
+        volumeSliderCoroutineScope = null,
     )
 }
 
 val Kosmos.quickSettingsSceneContentViewModelFactory by Fixture {
     object : QuickSettingsSceneContentViewModel.Factory {
-        override fun create(): QuickSettingsSceneContentViewModel {
+        override fun create(
+            volumeSliderCoroutineScope: CoroutineScope?
+        ): QuickSettingsSceneContentViewModel {
             return quickSettingsSceneContentViewModel
         }
     }

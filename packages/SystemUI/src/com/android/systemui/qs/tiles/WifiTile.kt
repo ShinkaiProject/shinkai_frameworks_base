@@ -83,12 +83,24 @@ constructor(
 
     private lateinit var tileState: QSTileState
     private val config = qsTileConfigProvider.getConfig(TILE_SPEC)
+    private val dataUsageHelper by lazy {
+        QsDataUsageHelper(mContext, lifecycle.coroutineScope, mainHandler, true) { refreshState() }
+    }
 
     init {
         lifecycle.coroutineScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 dataInteractor.tileData().collect { refreshState(it) }
             }
+        }
+    }
+
+    override fun handleSetListening(listening: Boolean) {
+        super.handleSetListening(listening)
+        if (listening) {
+            dataUsageHelper.start()
+        } else {
+            dataUsageHelper.stop()
         }
     }
 
@@ -111,18 +123,28 @@ constructor(
     override fun handleUpdateState(state: QSTile.State?, arg: Any?) {
         val model = arg as? WifiTileModel ?: return
         tileState = tileMapper.map(config, model)
+        dataUsageHelper.refresh()
 
         checkIfRestrictionEnforcedByAdminOnly(state, UserManager.DISALLOW_CHANGE_WIFI_STATE)
 
         state?.apply {
             this.state = tileState.activationState.legacyState
+            val usage = if (dataUsageHelper.isEnabled && this.state == Tile.STATE_ACTIVE) {
+                dataUsageHelper.usageText
+            } else {
+                ""
+            }
             icon =
                 (tileState.icon as? Icon.Loaded)?.resId?.let { resId ->
                     maybeLoadResourceIcon(resId)
                 } ?: SignalIcon(SignalDrawable.getState(0, 4, false))
             label = tileState.label
-            secondaryLabel = tileState.secondaryLabel
-            contentDescription = tileState.contentDescription
+            secondaryLabel = usage.ifEmpty { tileState.secondaryLabel }
+            contentDescription = if (usage.isNotEmpty()) {
+                "${tileState.contentDescription}, $usage"
+            } else {
+                tileState.contentDescription
+            }
             expandedAccessibilityClassName = tileState.expandedAccessibilityClassName
             handlesSecondaryClick =
                 !state.disabledByPolicy &&

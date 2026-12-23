@@ -47,6 +47,10 @@ class AudioVolumeInteractor(
     val ringerMode: StateFlow<RingerMode>
         get() = audioRepository.ringerMode
 
+    suspend fun setRingerMode(mode: Int) {
+        audioRepository.setRingerModeInternal(AudioStream(AudioManager.STREAM_RING), RingerMode(mode))
+    }
+
     suspend fun setVolume(audioStream: AudioStream, volume: Int) {
         val streamModel = getAudioStream(audioStream).first()
         val oldVolume = streamModel.volume

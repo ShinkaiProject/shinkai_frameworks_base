@@ -16,10 +16,14 @@
 
 package com.android.systemui.shade.ui.viewmodel
 
+import android.media.AudioManager
 import androidx.annotation.FloatRange
 import androidx.lifecycle.LifecycleOwner
 import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.compose.animation.scene.content.state.TransitionState
+import com.android.settingslib.volume.domain.interactor.AudioVolumeInteractor
+import com.android.settingslib.volume.shared.model.AudioStream
+import com.android.settingslib.volume.shared.model.RingerMode
 import com.android.systemui.Flags
 import com.android.systemui.dagger.qualifiers.Main
 import com.android.systemui.deviceentry.domain.interactor.DeviceEntryInteractor
@@ -43,15 +47,22 @@ import com.android.systemui.scene.shared.model.Scenes
 import com.android.systemui.shade.domain.interactor.ShadeModeInteractor
 import com.android.systemui.shade.domain.interactor.ShadeStatusBarComponentsInteractor
 import com.android.systemui.shade.shared.model.ShadeMode
+import com.android.systemui.statusbar.VibratorHelper
 import com.android.systemui.unfold.domain.interactor.UnfoldTransitionInteractor
+import com.android.systemui.volume.panel.component.volume.domain.model.SliderType
+import com.android.systemui.volume.panel.component.volume.slider.ui.viewmodel.AudioStreamSliderViewModel
 import com.android.systemui.window.domain.interactor.WindowRootViewBlurInteractor
+import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -80,6 +91,10 @@ constructor(
     windowRootViewBlurInteractor: WindowRootViewBlurInteractor,
     mediaInRowInLandscapeViewModelFactory: MediaInRowInLandscapeViewModel.Factory,
     shadeStatusBarComponentsInteractor: ShadeStatusBarComponentsInteractor,
+    audioStreamSliderViewModelFactory: AudioStreamSliderViewModel.Factory,
+    private val audioVolumeInteractor: AudioVolumeInteractor,
+    private val vibratorHelper: VibratorHelper,
+    @Assisted private val volumeSliderCoroutineScope: CoroutineScope?,
 ) : HydratedActivatable() {
 
     /**
@@ -129,6 +144,36 @@ constructor(
             .hydratedStateOf(initialValue = 0f)
 
     fun onMediaSwipeToDismiss() = mediaCarouselInteractor.onSwipeToDismiss()
+
+    val volumeSliderViewModel =
+        volumeSliderCoroutineScope?.let { coroutineScope ->
+            audioStreamSliderViewModelFactory.create(
+                AudioStreamSliderViewModel.FactoryAudioStreamWrapper(
+                    SliderType.Stream(AudioStream(AudioManager.STREAM_MUSIC)).stream
+                ),
+                coroutineScope,
+            )
+        }
+
+    val ringerMode: StateFlow<RingerMode> = audioVolumeInteractor.ringerMode
+
+    private val hasVibrator: Boolean
+        get() = vibratorHelper.hasVibrator()
+
+    fun onRingerModeClicked() {
+        val nextMode =
+            when (ringerMode.value.value) {
+                AudioManager.RINGER_MODE_NORMAL ->
+                    if (hasVibrator) {
+                        AudioManager.RINGER_MODE_VIBRATE
+                    } else {
+                        AudioManager.RINGER_MODE_SILENT
+                    }
+                AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
+                else -> AudioManager.RINGER_MODE_NORMAL
+            }
+        volumeSliderCoroutineScope?.launch { audioVolumeInteractor.setRingerMode(nextMode) }
+    }
 
     private val footerActionsControllerInitialized = AtomicBoolean(false)
 
@@ -213,7 +258,7 @@ constructor(
 
     @AssistedFactory
     interface Factory {
-        fun create(): ShadeSceneContentViewModel
+        fun create(volumeSliderCoroutineScope: CoroutineScope? = null): ShadeSceneContentViewModel
     }
 }
 

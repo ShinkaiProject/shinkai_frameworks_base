@@ -26,6 +26,7 @@ import com.android.compose.animation.scene.content.state.TransitionState
 import com.android.systemui.Flags.FLAG_DUAL_SHADE
 import com.android.systemui.SysuiTestCase
 import com.android.systemui.flags.EnableSceneContainer
+import com.android.systemui.haptics.vibratorHelper
 import com.android.systemui.keyguard.ui.transitions.blurConfig
 import com.android.systemui.kosmos.collectLastValue
 import com.android.systemui.kosmos.runCurrent
@@ -51,6 +52,8 @@ import com.android.systemui.testKosmos
 import com.android.systemui.util.mockito.any
 import com.android.systemui.util.mockito.mock
 import com.android.systemui.util.mockito.whenever
+import com.android.systemui.volume.domain.interactor.audioVolumeInteractor
+import com.android.systemui.volume.panel.component.volume.slider.ui.viewmodel.audioStreamSliderViewModelFactory
 import com.android.systemui.window.data.repository.fakeWindowRootViewBlurRepository
 import com.android.systemui.window.domain.interactor.windowRootViewBlurInteractor
 import com.google.common.truth.Truth.assertThat
@@ -92,6 +95,10 @@ class QuickSettingsSceneContentViewModelTest : SysuiTestCase() {
                     mainDispatcher = testDispatcher,
                     windowRootViewBlurInteractor = windowRootViewBlurInteractor,
                     blurConfig = blurConfig,
+                    audioStreamSliderViewModelFactory = audioStreamSliderViewModelFactory,
+                    audioVolumeInteractor = audioVolumeInteractor,
+                    vibratorHelper = vibratorHelper,
+                    volumeSliderCoroutineScope = null,
                 )
             underTest.activateIn(testScope)
             testScope.backgroundScope.launch { underTest.detectShadeModeChanges() }

@@ -17,6 +17,7 @@
 package com.android.systemui.qs.composefragment.viewmodel
 
 import android.content.res.Resources
+import android.media.AudioManager
 import androidx.annotation.FloatRange
 import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.derivedStateOf
@@ -30,6 +31,9 @@ import androidx.lifecycle.LifecycleCoroutineScope
 import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.internal.logging.UiEventLogger
 import com.android.keyguard.BouncerPanelExpansionCalculator
+import com.android.settingslib.volume.domain.interactor.AudioVolumeInteractor
+import com.android.settingslib.volume.shared.model.AudioStream
+import com.android.settingslib.volume.shared.model.RingerMode
 import com.android.systemui.Dumpable
 import com.android.systemui.animation.ShadeInterpolation
 import com.android.systemui.classifier.Classifier
@@ -71,6 +75,7 @@ import com.android.systemui.shade.domain.interactor.ShadeStatusBarComponentsInte
 import com.android.systemui.shade.transition.LargeScreenShadeInterpolator
 import com.android.systemui.statusbar.StatusBarState
 import com.android.systemui.statusbar.SysuiStatusBarStateController
+import com.android.systemui.statusbar.VibratorHelper
 import com.android.systemui.statusbar.disableflags.data.repository.DisableFlagsRepository
 import com.android.systemui.util.LargeScreenUtils
 import com.android.systemui.util.asIndenting
@@ -78,6 +83,8 @@ import com.android.systemui.util.kotlin.emitOnStart
 import com.android.systemui.util.printSection
 import com.android.systemui.util.println
 import com.android.systemui.utils.coroutines.flow.conflatedCallbackFlow
+import com.android.systemui.volume.panel.component.volume.domain.model.SliderType
+import com.android.systemui.volume.panel.component.volume.slider.ui.viewmodel.AudioStreamSliderViewModel
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
@@ -86,6 +93,7 @@ import javax.inject.Named
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
@@ -119,10 +127,41 @@ constructor(
     private val mediaCarouselInteractor: MediaCarouselInteractor,
     val mediaViewModelFactory: MediaViewModel.Factory,
     shadeStatusBarComponentsInteractor: ShadeStatusBarComponentsInteractor,
+    audioStreamSliderViewModelFactory: AudioStreamSliderViewModel.Factory,
+    private val audioVolumeInteractor: AudioVolumeInteractor,
+    private val vibratorHelper: VibratorHelper,
 ) : Dumpable, ExclusiveActivatable() {
 
     val containerViewModel = containerViewModelFactory.create(supportsBrightnessMirroring = true)
     val quickQuickSettingsViewModel = quickQuickSettingsViewModelFactory.create()
+
+    val volumeSliderViewModel =
+        audioStreamSliderViewModelFactory.create(
+            AudioStreamSliderViewModel.FactoryAudioStreamWrapper(
+                SliderType.Stream(AudioStream(AudioManager.STREAM_MUSIC)).stream
+            ),
+            lifecycleScope,
+        )
+
+    val ringerMode: StateFlow<RingerMode> = audioVolumeInteractor.ringerMode
+
+    private val hasVibrator: Boolean
+        get() = vibratorHelper.hasVibrator()
+
+    fun onRingerModeClicked() {
+        val nextMode =
+            when (ringerMode.value.value) {
+                AudioManager.RINGER_MODE_NORMAL ->
+                    if (hasVibrator) {
+                        AudioManager.RINGER_MODE_VIBRATE
+                    } else {
+                        AudioManager.RINGER_MODE_SILENT
+                    }
+                AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
+                else -> AudioManager.RINGER_MODE_NORMAL
+            }
+        lifecycleScope.launch { audioVolumeInteractor.setRingerMode(nextMode) }
+    }
 
     val qsMediaUiBehavior =
         MediaUiBehavior(

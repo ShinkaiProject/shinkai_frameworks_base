@@ -17,6 +17,7 @@
 package com.android.systemui.shade.ui.viewmodel
 
 import com.android.systemui.deviceentry.domain.interactor.deviceEntryInteractor
+import com.android.systemui.haptics.vibratorHelper
 import com.android.systemui.keyguard.ui.transitions.blurConfig
 import com.android.systemui.kosmos.Kosmos
 import com.android.systemui.kosmos.Kosmos.Fixture
@@ -33,7 +34,10 @@ import com.android.systemui.scene.domain.interactor.sceneInteractor
 import com.android.systemui.shade.domain.interactor.shadeModeInteractor
 import com.android.systemui.shade.domain.interactor.shadeStatusBarComponentsInteractor
 import com.android.systemui.unfold.domain.interactor.unfoldTransitionInteractor
+import com.android.systemui.volume.domain.interactor.audioVolumeInteractor
+import com.android.systemui.volume.panel.component.volume.slider.ui.viewmodel.audioStreamSliderViewModelFactory
 import com.android.systemui.window.domain.interactor.windowRootViewBlurInteractor
+import kotlinx.coroutines.CoroutineScope
 
 val Kosmos.shadeSceneContentViewModel: ShadeSceneContentViewModel by Fixture {
     ShadeSceneContentViewModel(
@@ -54,12 +58,18 @@ val Kosmos.shadeSceneContentViewModel: ShadeSceneContentViewModel by Fixture {
         mediaInRowInLandscapeViewModelFactory = mediaInRowInLandscapeViewModelFactory,
         blurConfig = blurConfig,
         shadeStatusBarComponentsInteractor = shadeStatusBarComponentsInteractor,
+        audioStreamSliderViewModelFactory = audioStreamSliderViewModelFactory,
+        audioVolumeInteractor = audioVolumeInteractor,
+        vibratorHelper = vibratorHelper,
+        volumeSliderCoroutineScope = null,
     )
 }
 
 val Kosmos.shadeSceneContentViewModelFactory: ShadeSceneContentViewModel.Factory by Fixture {
     object : ShadeSceneContentViewModel.Factory {
-        override fun create(): ShadeSceneContentViewModel {
+        override fun create(
+            volumeSliderCoroutineScope: CoroutineScope?
+        ): ShadeSceneContentViewModel {
             return shadeSceneContentViewModel
         }
     }

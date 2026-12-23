@@ -7194,6 +7194,110 @@ public final class Settings {
         public static final String SHOW_FOURG_ICON = "show_fourg_icon";
 
         /**
+         * Whether compact media player mode is enabled in Quick Settings.
+         *
+         * 0 indicates normal and 1 indicates compact.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_COMPACT_MEDIA_PLAYER_MODE = "qs_compact_media_player_mode";
+
+        /**
+         * Position of the media player in Quick Settings.
+         *
+         * 0 indicates bottom (default), 1 indicates above bottom sliders and 2 indicates top.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_MEDIA_PLAYER_POSITION = "qs_media_player_position";
+
+        /**
+         * Controls when the volume slider is shown in Quick Settings.
+         *
+         * 0 indicates never shown, 1 indicates shown when Quick Settings is expanded and 2
+         * indicates shown always. A non existent value should be treated as 0.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_SHOW_VOLUME_SLIDER = "qs_show_volume_slider";
+
+        /**
+         * Position of the volume slider in Quick Settings.
+         *
+         * 0 indicates top and 1 indicates bottom. A non existent value should be treated as 0.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_VOLUME_SLIDER_POSITION = "qs_volume_slider_position";
+
+        /**
+         * Whether the ringer mode button is shown next to the volume slider in Quick Settings.
+         *
+         * 0 indicates hidden and 1 indicates shown. A non existent value should be treated as 0.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_SHOW_RINGER_MODE = "qs_show_ringer_mode";
+
+        /**
+         * Controls when the brightness slider is shown in Quick Settings.
+         *
+         * 0 indicates never shown, 1 indicates shown when Quick Settings is expanded and 2
+         * indicates shown always. A non existent value should be treated as 1.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_SHOW_BRIGHTNESS_SLIDER = "qs_show_brightness_slider";
+
+        /**
+         * Position of the brightness slider in Quick Settings.
+         *
+         * 0 indicates top and 1 indicates bottom. A non existent value should be treated as 0.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_BRIGHTNESS_SLIDER_POSITION = "qs_brightness_slider_position";
+
+        /**
+         * Whether the auto/manual brightness button is shown next to the brightness slider in
+         * Quick Settings.
+         *
+         * 0 indicates hidden and 1 indicates shown. A non existent value should be treated as 0.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_SHOW_AUTO_BRIGHTNESS = "qs_show_auto_brightness";
+
+        /**
+         * Whether data usage is shown in the Wi-Fi and mobile data Quick Settings tiles.
+         *
+         * 0 indicates hidden and 1 indicates shown. A non existent value should be treated as 0.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_SHOW_DATA_USAGE_TILE = "qs_show_data_usage_tile";
+
+        /**
+         * Reset cycle used for the data usage shown in Quick Settings.
+         *
+         * 0 indicates 1 day, 1 indicates 2 days and 2 indicates 1 month. A non existent value
+         * should be treated as 0.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String QS_DATA_USAGE_CYCLE = "qs_data_usage_cycle";
+
+        /**
          * Keys we no longer back up under the current schema, but want to continue to
          * process when restoring historical backup datasets.
          *
