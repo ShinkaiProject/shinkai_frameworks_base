@@ -5716,6 +5716,9 @@ final class ActivityRecord extends WindowToken {
      *         screenshot.
      */
     boolean shouldUseAppThemeSnapshot() {
+        if (mWmService.getDisableSecureWindows()) {
+            return false;
+        }
         return !mEnableRecentsScreenshot || forAllWindows(WindowState::isSecureLocked,
                 true /* topToBottom */);
     }

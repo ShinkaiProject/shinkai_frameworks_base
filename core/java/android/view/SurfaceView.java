@@ -53,6 +53,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.ArraySet;
 import android.util.AttributeSet;
@@ -1077,6 +1078,10 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
      * @param isSecure True if the surface view is secure.
      */
     public void setSecure(boolean isSecure) {
+        if (isSecure && mContext != null && Settings.Global.getInt(mContext.getContentResolver(),
+                Settings.Global.WINDOW_IGNORE_SECURE, 0) == 1) {
+            isSecure = false;
+        }
         if (isSecure) {
             mSurfaceFlags |= SurfaceControl.SECURE;
         } else {
@@ -1828,12 +1833,17 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
                     .build();
         }
 
+        final int surfaceFlags = (mContext != null && Settings.Global.getInt(
+                mContext.getContentResolver(), Settings.Global.WINDOW_IGNORE_SECURE, 0) == 1)
+                ? (mSurfaceFlags & ~SurfaceControl.SECURE)
+                : mSurfaceFlags;
+
         if (mBlastSurfaceControl == null) {
             mBlastSurfaceControl = new SurfaceControl.Builder()
                     .setName(name + "(BLAST)")
                     .setLocalOwnerView(this)
                     .setParent(mSurfaceControl)
-                    .setFlags(mSurfaceFlags)
+                    .setFlags(surfaceFlags)
                     .setHidden(false)
                     .setBLASTLayer()
                     .setCallsite("SurfaceView.updateSurface")
@@ -1841,8 +1851,8 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
         } else {
             // update blast layer
             surfaceUpdateTransaction
-                    .setOpaque(mBlastSurfaceControl, (mSurfaceFlags & SurfaceControl.OPAQUE) != 0)
-                    .setSecure(mBlastSurfaceControl, (mSurfaceFlags & SurfaceControl.SECURE) != 0)
+                    .setOpaque(mBlastSurfaceControl, (surfaceFlags & SurfaceControl.OPAQUE) != 0)
+                    .setSecure(mBlastSurfaceControl, (surfaceFlags & SurfaceControl.SECURE) != 0)
                     .show(mBlastSurfaceControl);
         }
 
