@@ -68,6 +68,7 @@ import android.os.Process;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.WakeLockStats;
 import android.os.WorkSource;
@@ -13100,11 +13101,20 @@ public class BatteryStatsImpl extends BatteryStats {
     }
 
 
+    private static boolean isResetOnFullChargeOnly() {
+        return SystemProperties.getInt("persist.sys.battery.reset_on_full_only", 0) == 1;
+    }
+
     @GuardedBy("this")
     private boolean shouldResetWhilePluggedInLocked(long elapsedRealtimeMs) {
         if (mNoAutoReset) return false;
         if (!mSystemReady) return false;
         if (!mHistory.isResetEnabled()) return false;
+        if (isResetOnFullChargeOnly()
+                && mBatteryStatus != BatteryManager.BATTERY_STATUS_FULL
+                && mBatteryLevel < 100) {
+            return false;
+        }
 
         final long pluggedInThresholdMs = mBatteryPluggedInRealTimeMs
                 + mConstants.RESET_WHILE_PLUGGED_IN_MINIMUM_DURATION_HOURS
@@ -13128,6 +13138,13 @@ public class BatteryStatsImpl extends BatteryStats {
         if (mNoAutoReset) return false;
         if (!mSystemReady) return false;
         if (!mHistory.isResetEnabled()) return false;
+        if (isResetOnFullChargeOnly()) {
+            if (batteryStatus == BatteryManager.BATTERY_STATUS_FULL || batteryLevel >= 100) {
+                return true;
+            }
+            // Safety cap to prevent unbounded internal stats growth if never charged to 100%.
+            return getHighDischargeAmountSinceCharge() >= 1000;
+        }
         if (mBatteryStatsConfig.shouldResetOnUnplugHighBatteryLevel()) {
             // Allow resetting due to currently being at high battery level
             if (batteryStatus == BatteryManager.BATTERY_STATUS_FULL) return true;
