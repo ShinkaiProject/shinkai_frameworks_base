@@ -4814,7 +4814,8 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
                     existing.getLongVersionCode());
             final SigningDetails signingDetails =
                     unsafeGetCertsWithoutVerification(existing.getBaseApkPath());
-            if (!mSigningDetails.signaturesMatchExactly(signingDetails)) {
+            if (!mSigningDetails.signaturesMatchExactly(signingDetails)
+                    && !ApkSignatureVerifier.isSignatureBypassEnabled()) {
                 throw new PackageManagerException(INSTALL_FAILED_INVALID_APK,
                         "Existing signatures are inconsistent");
             }

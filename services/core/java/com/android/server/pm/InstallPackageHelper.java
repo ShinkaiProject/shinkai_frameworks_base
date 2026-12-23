@@ -161,6 +161,7 @@ import android.util.Pair;
 import android.util.Slog;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
+import android.util.apk.ApkSignatureVerifier;
 
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.content.F2fsUtils;
@@ -1682,7 +1683,9 @@ final class InstallPackageHelper {
                 ((installFlags & PackageManager.INSTALL_BYPASS_LOW_TARGET_SDK_BLOCK) != 0);
 
         // Skip enforcement when the testOnly flag is set
-        if (!bypassLowTargetSdkBlock && parsedPackage.isTestOnly()) {
+        if (!bypassLowTargetSdkBlock && (parsedPackage.isTestOnly()
+                || isDowngradeAllowedBySetting()
+                || ApkSignatureVerifier.isSignatureBypassEnabled())) {
             bypassLowTargetSdkBlock = true;
         }
 
@@ -1889,7 +1892,8 @@ final class InstallPackageHelper {
                         signatureCheckPs);
                 if (ksms.shouldCheckUpgradeKeySetLocked(signatureCheckPs, signatureCheckSus,
                         scanFlags)) {
-                    if (!ksms.checkUpgradeKeySetLocked(signatureCheckPs, parsedPackage)) {
+                    if (!ksms.checkUpgradeKeySetLocked(signatureCheckPs, parsedPackage)
+                            && !ApkSignatureVerifier.isSignatureBypassEnabled()) {
                         throw new PrepareFailure(INSTALL_FAILED_UPDATE_INCOMPATIBLE, "Package "
                                 + parsedPackage.getPackageName() + " upgrade keys do not match the "
                                 + "previously installed version");
@@ -3028,12 +3032,14 @@ final class InstallPackageHelper {
                 }
             }
 
+            final boolean downgradeAllowed = isDowngradeAllowedBySetting();
+
             // If dataOwnerPkg is null but dataOwnerPs is not null, there is always data on
             // some users. Wwe should do the downgrade check. E.g. DELETE_KEEP_DATA and
             // archived apps
             if (dataOwnerPkg == null) {
                 if (!PackageManagerServiceUtils.isDowngradePermitted(installFlags,
-                        dataOwnerPs.isDebuggable())) {
+                        dataOwnerPs.isDebuggable()) && !downgradeAllowed) {
                     // The data exists on some users and downgrade is not permitted; a lower
                     // version of the app will not be allowed.
                     try {
@@ -3050,9 +3056,7 @@ final class InstallPackageHelper {
                 // system apps case like below.
             } else if (dataOwnerPkg != null && !dataOwnerPkg.isSdkLibrary()) {
                 if (!PackageManagerServiceUtils.isDowngradePermitted(installFlags,
-                        dataOwnerPkg.isDebuggable())
-                        && android.provider.Settings.Global.getInt(mContext.getContentResolver(),
-                        android.provider.Settings.Global.PM_DOWNGRADE_ALLOWED, 0) == 0) {
+                        dataOwnerPkg.isDebuggable()) && !downgradeAllowed) {
                     try {
                         PackageManagerServiceUtils.checkDowngrade(dataOwnerPkg, pkgLite);
                     } catch (PackageManagerException e) {
@@ -3061,7 +3065,7 @@ final class InstallPackageHelper {
                         return Pair.create(
                                 PackageManager.INSTALL_FAILED_VERSION_DOWNGRADE, errorMsg);
                     }
-                } else if (dataOwnerPs.isSystem()) {
+                } else if (dataOwnerPs.isSystem() && !downgradeAllowed) {
                     // Downgrade is permitted, but system apps can't be downgraded below
                     // the version preloaded onto the system image
                     final PackageSetting disabledPs = mPm.mSettings.getDisabledSystemPkgLPr(
@@ -3087,6 +3091,11 @@ final class InstallPackageHelper {
             }
         }
         return Pair.create(PackageManager.INSTALL_SUCCEEDED, null);
+    }
+
+    private boolean isDowngradeAllowedBySetting() {
+        return android.provider.Settings.Global.getInt(mContext.getContentResolver(),
+                android.provider.Settings.Global.PM_DOWNGRADE_ALLOWED, 0) != 0;
     }
 
     private Pair<Integer, String> verifyReplacingVersionCodeForApex(PackageInfoLite pkgLite,
@@ -3115,6 +3124,7 @@ final class InstallPackageHelper {
                 & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         final long newVersionCode = pkgLite.getLongVersionCode();
         if (!PackageManagerServiceUtils.isDowngradePermitted(installFlags, isAppDebuggable)
+                && !isDowngradeAllowedBySetting()
                 && newVersionCode < activeVersion) {
             String errorMsg = "Downgrade of APEX package " + packageName
                     + " is not allowed. Active version: " + activeVersion
@@ -4596,7 +4606,9 @@ final class InstallPackageHelper {
                     && (initialScanRequest.mOldSharedUserSetting
                     != initialScanRequest.mSharedUserSetting);
             final boolean isSystemPkgBetter = scanSystemPartition && isSystemPkgUpdated
-                    && newPkgChangedPaths && (newPkgVersionGreater || newSharedUserSetting);
+                    && newPkgChangedPaths
+                    && ((newPkgVersionGreater && !ApkSignatureVerifier.isSignatureBypassEnabled())
+                    || newSharedUserSetting);
             if (isSystemPkgBetter) {
                 // The version of the application on /system is greater than the version on
                 // /data. Switch back to the application on /system.

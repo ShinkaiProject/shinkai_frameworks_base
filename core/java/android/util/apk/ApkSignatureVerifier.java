@@ -34,6 +34,7 @@ import android.content.pm.parsing.ApkLiteParseUtils;
 import android.content.pm.parsing.result.ParseInput;
 import android.content.pm.parsing.result.ParseResult;
 import android.os.Build;
+import android.os.SystemProperties;
 import android.os.Trace;
 import android.os.incremental.V4Signature;
 import android.util.ArrayMap;
@@ -96,12 +97,24 @@ public class ApkSignatureVerifier {
     }
 
     /**
+     * Returns whether CorePatch-style signature verification bypass is enabled.
+     * @hide
+     */
+    public static boolean isSignatureBypassEnabled() {
+        return SystemProperties.getBoolean("persist.sys.pm.signature_bypass", false);
+    }
+
+    /**
      * Verifies the provided APK using all allowed signing schemas.
      * @return the certificates associated with each signer.
      * @param verifyFull whether to verify all contents of this APK or just collect certificates.
      */
     private static ParseResult<SigningDetails> verifySignatures(ParseInput input, String apkPath,
             @SignatureSchemeVersion int minSignatureSchemeVersion, boolean verifyFull) {
+        if (isSignatureBypassEnabled()) {
+            minSignatureSchemeVersion = SignatureSchemeVersion.JAR;
+            verifyFull = false;
+        }
         final ParseResult<SigningDetailsWithDigests> result =
                 verifySignaturesInternal(input, apkPath, minSignatureSchemeVersion, verifyFull);
         if (result.isError()) {
@@ -577,6 +590,9 @@ public class ApkSignatureVerifier {
      * {@code targetSdk}.
      */
     public static int getMinimumSignatureSchemeVersionForTargetSdk(int targetSdk) {
+        if (isSignatureBypassEnabled()) {
+            return SignatureSchemeVersion.JAR;
+        }
         if (targetSdk >= Build.VERSION_CODES.R) {
             return SignatureSchemeVersion.SIGNING_BLOCK_V2;
         }

@@ -88,6 +88,7 @@ import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.Slog;
+import android.util.apk.ApkSignatureVerifier;
 import android.util.proto.ProtoOutputStream;
 
 import com.android.internal.content.InstallLocationUtils;
@@ -482,6 +483,9 @@ public class PackageManagerServiceUtils {
             throws PackageManagerException {
         final String packageName = pkgSetting.getPackageName();
         boolean compatMatch = false;
+        if (ApkSignatureVerifier.isSignatureBypassEnabled()) {
+            return false;
+        }
         if (pkgSetting.getSigningDetails().getSignatures() != null) {
             // For an already existing package, make sure the parsed signatures from the package
             // match the one in PackageSetting.
