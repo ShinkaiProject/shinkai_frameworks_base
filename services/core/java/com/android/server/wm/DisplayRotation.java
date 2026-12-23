@@ -183,7 +183,7 @@ public class DisplayRotation {
      *
      * @see Settings.Secure#SHOW_ROTATION_SUGGESTIONS
      */
-    private int mShowRotationSuggestions;
+    private int mShowRotationSuggestions = Settings.Secure.SHOW_ROTATION_SUGGESTIONS_DEFAULT;
 
     /**
      * The most recent {@link Surface.Rotation} choice shown to the user for confirmation, or
@@ -1396,6 +1396,10 @@ public class DisplayRotation {
     }
 
     private boolean isRotationChoiceAllowed(@Surface.Rotation final int proposedRotation) {
+        if (mShowRotationSuggestions != Settings.Secure.SHOW_ROTATION_SUGGESTIONS_ENABLED) {
+            return false;
+        }
+
         final boolean isRotationLockEnforced = mCompatPolicyForImmersiveApps != null
                 && mCompatPolicyForImmersiveApps.isRotationLockEnforced(proposedRotation);
 
@@ -1517,6 +1521,8 @@ public class DisplayRotation {
     private boolean updateSettings() {
         final ContentResolver resolver = mContext.getContentResolver();
         boolean shouldUpdateRotation = false;
+        boolean clearRotationSuggestion = false;
+        int currentRotation = Surface.ROTATION_0;
 
         synchronized (mLock) {
             boolean shouldUpdateOrientationListener = false;
@@ -1530,6 +1536,11 @@ public class DisplayRotation {
             if (mShowRotationSuggestions != showRotationSuggestions) {
                 mShowRotationSuggestions = showRotationSuggestions;
                 shouldUpdateOrientationListener = true;
+                if (mShowRotationSuggestions != Settings.Secure.SHOW_ROTATION_SUGGESTIONS_ENABLED) {
+                    mRotationChoiceShownToUserForConfirmation = ROTATION_UNDEFINED;
+                    clearRotationSuggestion = true;
+                    currentRotation = mRotation;
+                }
             }
 
             // Configure rotation lock.
@@ -1569,6 +1580,10 @@ public class DisplayRotation {
                 mCameraRotationMode = cameraRotationMode;
                 shouldUpdateRotation = true;
             }
+        }
+
+        if (clearRotationSuggestion) {
+            sendProposedRotationChangeToStatusBarInternal(currentRotation, false /* isValid */);
         }
 
         return shouldUpdateRotation;
