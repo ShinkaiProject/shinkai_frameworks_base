@@ -21265,6 +21265,17 @@ public final class Settings {
                 "battery_charging_state_enforce_level";
 
         /**
+         * Whether battery stats should only reset on a full charge (100% / BATTERY_STATUS_FULL).
+         *
+         * 0 indicates AOSP default reset behavior and 1 indicates full-charge-only reset mode.
+         *
+         * @hide
+         */
+        @Readable
+        public static final String BATTERY_STATS_RESET_ON_FULL_ONLY =
+                "battery_stats_reset_on_full_only";
+
+        /**
          * A serialized string of params that will be loaded into a text classifier action model.
          *
          * @hide

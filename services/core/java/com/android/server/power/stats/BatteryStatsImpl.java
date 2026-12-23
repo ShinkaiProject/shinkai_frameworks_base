@@ -13100,11 +13100,23 @@ public class BatteryStatsImpl extends BatteryStats {
     }
 
 
+    private boolean mReachedFullChargeWhilePluggedIn;
+
+    private boolean isResetOnFullChargeOnly() {
+        return mConstants.RESET_ON_FULL_CHARGE_ONLY;
+    }
+
     @GuardedBy("this")
     private boolean shouldResetWhilePluggedInLocked(long elapsedRealtimeMs) {
         if (mNoAutoReset) return false;
         if (!mSystemReady) return false;
         if (!mHistory.isResetEnabled()) return false;
+        if (isResetOnFullChargeOnly()
+                && mBatteryStatus != BatteryManager.BATTERY_STATUS_FULL
+                && mBatteryLevel < 100
+                && !mReachedFullChargeWhilePluggedIn) {
+            return false;
+        }
 
         final long pluggedInThresholdMs = mBatteryPluggedInRealTimeMs
                 + mConstants.RESET_WHILE_PLUGGED_IN_MINIMUM_DURATION_HOURS
@@ -13128,6 +13140,15 @@ public class BatteryStatsImpl extends BatteryStats {
         if (mNoAutoReset) return false;
         if (!mSystemReady) return false;
         if (!mHistory.isResetEnabled()) return false;
+        if (isResetOnFullChargeOnly()) {
+            if (batteryStatus == BatteryManager.BATTERY_STATUS_FULL
+                    || batteryLevel >= 100
+                    || mReachedFullChargeWhilePluggedIn) {
+                return true;
+            }
+            // Safety cap to prevent unbounded internal stats growth if never charged to 100%.
+            return getHighDischargeAmountSinceCharge() >= 1000;
+        }
         if (mBatteryStatsConfig.shouldResetOnUnplugHighBatteryLevel()) {
             // Allow resetting due to currently being at high battery level
             if (batteryStatus == BatteryManager.BATTERY_STATUS_FULL) return true;
@@ -13204,6 +13225,7 @@ public class BatteryStatsImpl extends BatteryStats {
                 reset = true;
                 mDischargeStepTracker.init();
             }
+            mReachedFullChargeWhilePluggedIn = false;
             if (mCharging) {
                 setChargingLocked(false);
             }
@@ -13336,6 +13358,9 @@ public class BatteryStatsImpl extends BatteryStats {
             if (!mHistory.isRecordingHistory()) {
                 mHistory.startRecordingHistory(elapsedRealtimeMs, uptimeMs, true);
             }
+        }
+        if (!onBattery && (status == BatteryManager.BATTERY_STATUS_FULL || level >= 100)) {
+            mReachedFullChargeWhilePluggedIn = true;
         }
         if (mDischargePlugLevel < 0) {
             mDischargePlugLevel = level;
@@ -14210,6 +14235,7 @@ public class BatteryStatsImpl extends BatteryStats {
                 DEFAULT_PHONE_ON_EXTERNAL_STATS_COLLECTION;
         public int RESET_WHILE_PLUGGED_IN_MINIMUM_DURATION_HOURS =
                 DEFAULT_RESET_WHILE_PLUGGED_IN_MINIMUM_DURATION_HOURS;
+        public boolean RESET_ON_FULL_CHARGE_ONLY = false;
 
         private ContentResolver mResolver;
         private final KeyValueListParser mParser = new KeyValueListParser(',');
@@ -14235,6 +14261,9 @@ public class BatteryStatsImpl extends BatteryStats {
             mResolver.registerContentObserver(Settings.Global.getUriFor(
                             Settings.Global.BATTERY_CHARGING_STATE_ENFORCE_LEVEL),
                     false /* notifyForDescendants */, this);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(
+                            Settings.Global.BATTERY_STATS_RESET_ON_FULL_ONLY),
+                    false /* notifyForDescendants */, this);
             updateConstants();
         }
 
@@ -14251,6 +14280,12 @@ public class BatteryStatsImpl extends BatteryStats {
                     Settings.Global.BATTERY_CHARGING_STATE_ENFORCE_LEVEL))) {
                 synchronized (BatteryStatsImpl.this) {
                     updateBatteryChargingEnforceLevelLocked();
+                }
+                return;
+            } else if (uri.equals(Settings.Global.getUriFor(
+                    Settings.Global.BATTERY_STATS_RESET_ON_FULL_ONLY))) {
+                synchronized (BatteryStatsImpl.this) {
+                    updateResetOnFullChargeOnlyLocked();
                 }
                 return;
             }
@@ -14315,6 +14350,7 @@ public class BatteryStatsImpl extends BatteryStats {
 
                 updateBatteryChargedDelayMsLocked();
                 updateBatteryChargingEnforceLevelLocked();
+                updateResetOnFullChargeOnlyLocked();
 
                 onChange();
             }
@@ -14360,6 +14396,11 @@ public class BatteryStatsImpl extends BatteryStats {
                     && mLastChargeStepLevel < lastChargingEnforceLevel) {
                 setChargingLocked(true);
             }
+        }
+
+        private void updateResetOnFullChargeOnlyLocked() {
+            RESET_ON_FULL_CHARGE_ONLY = Settings.Global.getInt(mResolver,
+                    Settings.Global.BATTERY_STATS_RESET_ON_FULL_ONLY, 0) == 1;
         }
 
         private void updateKernelUidReadersThrottleTime(long oldTimeMs, long newTimeMs) {
