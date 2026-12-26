@@ -261,6 +261,21 @@ constructor(
                                 UserHandle.USER_CURRENT,
                             )
                         }
+                        if (intent.getBooleanExtra(EXTRA_SETTING_CLEAR_HISTORY, false)) {
+                            lastSavedLocalTrackKey = null
+                            Settings.Secure.putStringForUser(
+                                resolver,
+                                Settings.Secure.NOW_PLAYING_HISTORY,
+                                "",
+                                UserHandle.USER_CURRENT,
+                            )
+                        } else if (intent.hasExtra(EXTRA_SETTING_REMOVE_HISTORY_TIMESTAMPS)) {
+                            val removed =
+                                intent.getLongArrayExtra(EXTRA_SETTING_REMOVE_HISTORY_TIMESTAMPS)
+                            if (removed != null && removed.isNotEmpty()) {
+                                removeHistoryByTimestamps(removed)
+                            }
+                        }
                     }
                 }
             }
@@ -1121,6 +1136,44 @@ constructor(
         context.sendBroadcastAsUser(intent, UserHandle.ALL)
     }
 
+    private fun removeHistoryByTimestamps(timestamps: LongArray) {
+        val removeSet = timestamps.toHashSet()
+        scope.launch(Dispatchers.IO) {
+            try {
+                val resolver = context.contentResolver
+                val existing =
+                    Settings.Secure.getStringForUser(
+                        resolver,
+                        Settings.Secure.NOW_PLAYING_HISTORY,
+                        UserHandle.USER_CURRENT,
+                    )
+                if (existing.isNullOrBlank()) return@launch
+                val oldArray =
+                    try {
+                        JSONArray(existing)
+                    } catch (_: Exception) {
+                        return@launch
+                    }
+                val newArray = JSONArray()
+                for (i in 0 until oldArray.length()) {
+                    val item = oldArray.optJSONObject(i) ?: continue
+                    val ts = item.optLong("timestamp", -1L)
+                    if (ts !in removeSet) {
+                        newArray.put(item)
+                    }
+                }
+                Settings.Secure.putStringForUser(
+                    resolver,
+                    Settings.Secure.NOW_PLAYING_HISTORY,
+                    if (newArray.length() == 0) "" else newArray.toString(),
+                    UserHandle.USER_CURRENT,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to prune Now Playing history", e)
+            }
+        }
+    }
+
     private fun saveToHistory(song: RecognizedSong, displayTitle: String, timestamp: Long) {
         scope.launch(Dispatchers.IO) {
             try {
@@ -1218,6 +1271,8 @@ constructor(
         const val EXTRA_SETTING_MUSIC_APP = "music_app"
         const val EXTRA_SETTING_OFFSET_X = "offset_x"
         const val EXTRA_SETTING_OFFSET_Y = "offset_y"
+        const val EXTRA_SETTING_CLEAR_HISTORY = "clear_history"
+        const val EXTRA_SETTING_REMOVE_HISTORY_TIMESTAMPS = "remove_history_timestamps"
 
         private const val MIN_OFFSET_X_DP = -120
         private const val MAX_OFFSET_X_DP = 120
