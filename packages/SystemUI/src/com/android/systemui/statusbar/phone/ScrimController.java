@@ -32,8 +32,11 @@ import android.animation.ValueAnimator;
 import android.annotation.IntDef;
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.database.ContentObserver;
 import android.graphics.Color;
 import android.os.Handler;
+import android.os.UserHandle;
+import android.provider.Settings;
 import android.util.Log;
 import android.util.MathUtils;
 import android.util.Pair;
@@ -459,6 +462,7 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
         mScrimBehind = behindScrim;
         mScrimInFront = scrimInFront;
         updateThemeColors();
+        registerSingleToneObserver();
         mNotificationsScrim.setScrimName(getScrimName(mNotificationsScrim));
         mScrimBehind.setScrimName(getScrimName(mScrimBehind));
         mScrimInFront.setScrimName(getScrimName(mScrimInFront));
@@ -1704,6 +1708,33 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
 
     private int getShadePanelColor() {
         return ShadeColors.shadePanel(mContext, isBlurCurrentlySupported(), true);
+    }
+
+    private boolean mSingleToneObserverRegistered;
+
+    private void registerSingleToneObserver() {
+        if (mSingleToneObserverRegistered || mContext == null) return;
+        final ContentObserver observer = new ContentObserver(mHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                onThemeChanged();
+            }
+        };
+        try {
+            mContext.getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.QS_SINGLE_TONE),
+                    false,
+                    observer,
+                    UserHandle.USER_ALL);
+            mContext.getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.QS_ONEUI_LAYOUT),
+                    false,
+                    observer,
+                    UserHandle.USER_ALL);
+            mSingleToneObserverRegistered = true;
+        } catch (Exception ignored) {
+            // Ignore in test environments without a real ContentResolver.
+        }
     }
 
     private void onThemeChanged() {

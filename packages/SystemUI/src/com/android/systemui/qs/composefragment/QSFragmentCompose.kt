@@ -163,6 +163,7 @@ import com.android.systemui.qs.ui.composable.VOLUME_SLIDER_MODE_ALWAYS
 import com.android.systemui.qs.ui.composable.VOLUME_SLIDER_MODE_NEVER
 import com.android.systemui.qs.ui.composable.rememberQsBrightnessSettings
 import com.android.systemui.qs.ui.composable.rememberQsMediaPlayerPosition
+import com.android.systemui.qs.ui.composable.rememberQsOneUiLayout
 import com.android.systemui.qs.ui.composable.rememberQsVolumeSettings
 import com.android.systemui.res.R
 import com.android.systemui.shade.ShadeDisplayAware
@@ -830,6 +831,7 @@ constructor(
     private fun ContentScope.QuickSettingsElement(modifier: Modifier = Modifier) {
         val qqsPadding = viewModel.qqsHeaderHeight
         val qsExtraPadding = dimensionResource(R.dimen.qs_panel_padding_top)
+        val oneUiLayout = rememberQsOneUiLayout()
         Column(
             modifier =
                 modifier.collapseExpandSemanticAction(
@@ -955,28 +957,64 @@ constructor(
                                         end = qsHorizontalMargin(),
                                     )
                         ) {
-                            QuickSettingsLayout(
-                                brightness =
-                                    if (viewModel.isBrightnessSliderVisible) {
-                                        BrightnessSlider
-                                    } else {
-                                        {}
+                            if (oneUiLayout) {
+                                OneUiQuickSettingsContent(
+                                    tiles = containerViewModel.tileGridViewModel.tileViewModels,
+                                    listening = isListening,
+                                    footerActionsViewModel = viewModel.footerActionsViewModel,
+                                    onEditClicked = {
+                                        containerViewModel.editModeViewModel.startEditing()
                                     },
-                                volume = VolumeSlider,
-                                volumeAtTop = volumeSettings.sliderAtTop,
-                                tiles = TileGrid,
-                                media = Media,
-                                mediaInRow = viewModel.qsMediaInRow,
-                            )
+                                    brightnessSlider = {
+                                        if (viewModel.isBrightnessSliderVisible) {
+                                            Element(Elements.BrightnessSlider, modifier = modifier) {
+                                                BrightnessSlider(
+                                                    viewModel = viewModel,
+                                                    layoutState = layoutState,
+                                                    showAutoBrightness = true,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    volumeSlider = {
+                                        Element(Elements.VolumeSlider, modifier = modifier) {
+                                            QsVolumeSliderRow(
+                                                viewModel = viewModel.volumeSliderViewModel,
+                                                ringerMode = viewModel.ringerMode,
+                                                onRingerModeClicked = viewModel::onRingerModeClicked,
+                                                showRingerMode = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    },
+                                    showMedia = viewModel.qsMediaVisible,
+                                )
+                            } else {
+                                QuickSettingsLayout(
+                                    brightness =
+                                        if (viewModel.isBrightnessSliderVisible) {
+                                            BrightnessSlider
+                                        } else {
+                                            {}
+                                        },
+                                    volume = VolumeSlider,
+                                    volumeAtTop = volumeSettings.sliderAtTop,
+                                    tiles = TileGrid,
+                                    media = Media,
+                                    mediaInRow = viewModel.qsMediaInRow,
+                                )
+                            }
                         }
                     }
                 }
-                QuickSettingsTheme {
-                    Element(
-                        Elements.FooterActions,
-                        Modifier.sysuiResTag(ResIdTags.qsFooterActions),
-                    ) {
-                        FooterActions(viewModel = viewModel.footerActionsViewModel)
+                if (!oneUiLayout) {
+                    QuickSettingsTheme {
+                        Element(
+                            Elements.FooterActions,
+                            Modifier.sysuiResTag(ResIdTags.qsFooterActions),
+                        ) {
+                            FooterActions(viewModel = viewModel.footerActionsViewModel)
+                        }
                     }
                 }
             }

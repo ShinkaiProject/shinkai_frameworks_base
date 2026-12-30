@@ -45,11 +45,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -61,6 +64,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.window.core.layout.WindowSizeClass
 import com.android.compose.animation.scene.ContentScope
@@ -80,6 +84,8 @@ import com.android.compose.windowsizeclass.LocalWindowSizeClass
 import com.android.internal.jank.InteractionJankMonitor
 import com.android.systemui.Flags
 import com.android.systemui.blur.ui.composable.blur
+import com.android.systemui.brightness.ui.compose.BrightnessSliderContainer
+import com.android.systemui.brightness.ui.compose.ContainerColors
 import com.android.systemui.common.ui.compose.windowinsets.CutoutLocation
 import com.android.systemui.common.ui.compose.windowinsets.LocalDisplayCutout
 import com.android.systemui.compose.modifiers.sysuiResTag
@@ -90,6 +96,7 @@ import com.android.systemui.notifications.ui.composable.HeadsUpPlaceholder
 import com.android.systemui.notifications.ui.composable.ScrollingNotificationPanel
 import com.android.systemui.notifications.ui.composable.StackPlaceholder
 import com.android.systemui.notifications.ui.modifier.drawPunchHole
+import com.android.systemui.qs.composefragment.OneUiQuickSettingsContent
 import com.android.systemui.qs.composefragment.ui.GridAnchor
 import com.android.systemui.qs.footer.ui.compose.FooterActionsWithAnimatedVisibility
 import com.android.systemui.qs.panels.ui.compose.EditMode
@@ -399,6 +406,7 @@ private fun ContentScope.QuickSettingsContent(
     verticalOverscrollEffect: OverscrollEffect,
     isTransitioningFromQuickSettingsToShade: () -> Boolean,
 ) {
+    val oneUiLayout = rememberQsOneUiLayout()
     val cutoutLocation = LocalDisplayCutout.current().location
 
     val shadeHorizontalPadding =
@@ -485,29 +493,98 @@ private fun ContentScope.QuickSettingsContent(
                                 )
                         }
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    QuickSettingsContent(
-                        viewModel = viewModel.qsContainerViewModel,
-                        mediaInRow = viewModel.qsContainerViewModel.showMediaInRow,
-                        isTransitioningFromQuickSettingsToShade =
-                            isTransitioningFromQuickSettingsToShade,
-                        modifier = Modifier.padding(horizontal = shadeHorizontalPadding),
-                        volumeSliderViewModel = viewModel.volumeSliderViewModel,
-                        ringerMode = viewModel.ringerMode,
-                        onRingerModeClicked = viewModel::onRingerModeClicked,
-                    )
+                    Spacer(modifier = Modifier.height(if (oneUiLayout) 4.dp else 16.dp))
+                    if (oneUiLayout) {
+                        var listening by remember { mutableStateOf(false) }
+                        LifecycleStartEffect(Unit) {
+                            listening = true
+                            onStopOrDispose { listening = false }
+                        }
+                        OneUiQuickSettingsContent(
+                            tiles = viewModel.qsContainerViewModel.tileGridViewModel.tileViewModels,
+                            listening = { listening },
+                            footerActionsViewModel = footerActionsViewModel,
+                            onEditClicked = {
+                                viewModel.qsContainerViewModel.editModeViewModel.startEditing()
+                            },
+                            brightnessSlider = {
+                                if (viewModel.qsContainerViewModel.isBrightnessSliderVisible) {
+                                    Element(
+                                        key = QuickSettings.Elements.BrightnessSlider,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        QsBrightnessSliderRow(
+                                            showAutoBrightness = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { sliderModifier ->
+                                            BrightnessSliderContainer(
+                                                viewModel.qsContainerViewModel
+                                                    .brightnessSliderViewModel,
+                                                containerColors =
+                                                    ContainerColors(
+                                                        Color.Transparent,
+                                                        ContainerColors.defaultContainerColor,
+                                                    ),
+                                                modifier = sliderModifier,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            volumeSlider = {
+                                val volumeSliderViewModel = viewModel.volumeSliderViewModel
+                                if (volumeSliderViewModel != null) {
+                                    Element(
+                                        key = QuickSettings.Elements.VolumeSlider,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        QsVolumeSliderRow(
+                                            viewModel = volumeSliderViewModel,
+                                            ringerMode = viewModel.ringerMode,
+                                            onRingerModeClicked = viewModel::onRingerModeClicked,
+                                            showRingerMode = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            },
+                            showMedia = viewModel.qsContainerViewModel.showMedia,
+                            enableRevealEffect = TileRevealFlag.isEnabledInSingleShade,
+                            modifier =
+                                Modifier.element(QuickSettings.Elements.QuickSettingsContent)
+                                    .padding(horizontal = shadeHorizontalPadding)
+                                    .padding(
+                                        horizontal =
+                                            dimensionResource(id = R.dimen.qs_horizontal_margin)
+                                    )
+                                    .sysuiResTag("quick_settings_panel"),
+                        )
+                    } else {
+                        QuickSettingsContent(
+                            viewModel = viewModel.qsContainerViewModel,
+                            mediaInRow = viewModel.qsContainerViewModel.showMediaInRow,
+                            isTransitioningFromQuickSettingsToShade =
+                                isTransitioningFromQuickSettingsToShade,
+                            modifier = Modifier.padding(horizontal = shadeHorizontalPadding),
+                            volumeSliderViewModel = viewModel.volumeSliderViewModel,
+                            ringerMode = viewModel.ringerMode,
+                            onRingerModeClicked = viewModel::onRingerModeClicked,
+                        )
+                    }
                 }
             }
 
-            FooterActionsWithAnimatedVisibility(
-                viewModel = footerActionsViewModel,
-                isCustomizing = false,
-                customizingAnimationDuration = 0,
-                modifier =
-                    Modifier.align(Alignment.CenterHorizontally)
-                        .sysuiResTag("qs_footer_actions")
-                        .padding(horizontal = shadeHorizontalPadding),
-            )
+            if (!oneUiLayout) {
+                FooterActionsWithAnimatedVisibility(
+                    viewModel = footerActionsViewModel,
+                    isCustomizing = false,
+                    customizingAnimationDuration = 0,
+                    modifier =
+                        Modifier.align(Alignment.CenterHorizontally)
+                            .sysuiResTag("qs_footer_actions")
+                            .padding(horizontal = shadeHorizontalPadding),
+                )
+            }
         }
     }
 }

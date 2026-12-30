@@ -58,7 +58,13 @@ object ShadeColors {
                         Settings.System.QS_SINGLE_TONE,
                         0,
                         UserHandle.USER_CURRENT,
-                    ) != 0
+                    ) != 0 ||
+                        Settings.System.getIntForUser(
+                            context.contentResolver,
+                            Settings.System.QS_ONEUI_LAYOUT,
+                            0,
+                            UserHandle.USER_CURRENT,
+                        ) != 0
                 }
                 .getOrDefault(false)
         if (singleTone) {

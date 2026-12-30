@@ -7267,6 +7267,18 @@ public final class Settings {
         public static final String QS_SINGLE_TONE = "qs_single_tone";
 
         /**
+         * Whether to use the One UI Quick Settings panel layout (with pinned Wi-Fi/Bluetooth
+         * pills, 4x2 circular toggle card, brightness/volume sliders, compact media card, and
+         * single-tone shade background).
+         *
+         * 0 indicates default Quick Settings and 1 indicates One UI Quick Settings. A non existent
+         * value should be treated as 0.
+         */
+        @Hide
+        @Readable
+        public static final String QS_ONEUI_LAYOUT = "qs_oneui_layout";
+
+        /**
          * Whether expanded blur is enabled on additional SystemUI surfaces
          * (volume dialog, power menu, and bottom sheets).
          * 0 indicates QPR0 style (QS/Shade and Bouncer only),
