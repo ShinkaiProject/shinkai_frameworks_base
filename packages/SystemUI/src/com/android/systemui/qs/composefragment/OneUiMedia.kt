@@ -16,7 +16,9 @@
 
 package com.android.systemui.qs.composefragment
 
+import android.app.ActivityOptions
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -33,6 +35,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +86,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.android.compose.theme.LocalAndroidColorScheme
+import com.android.systemui.Dependency
+import com.android.systemui.plugins.ActivityStarter
 import com.android.systemui.res.R
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
@@ -175,12 +180,28 @@ internal fun OneUiMediaCard(
         }
     }
 
+    val onCardClick =
+        remember(mediaState?.controller, context) {
+            {
+                mediaState?.controller?.let { launchMediaApp(context, it) }
+                Unit
+            }
+        }
+
+    val cardInteractionSource = remember { MutableInteractionSource() }
+
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(26.dp))
                 .background(cardColor)
+                .clickable(
+                    interactionSource = cardInteractionSource,
+                    indication = null,
+                    enabled = mediaState != null,
+                    onClick = onCardClick,
+                )
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -189,21 +210,11 @@ internal fun OneUiMediaCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val openAppModifier =
-                if (mediaState != null) {
-                    Modifier.clickable {
-                        runCatching { mediaState.controller.sessionActivity?.send() }
-                    }
-                } else {
-                    Modifier
-                }
-
             Box(
                 modifier =
                     Modifier.size(46.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(onSurface.copy(alpha = 0.12f))
-                        .then(openAppModifier),
+                        .background(onSurface.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
                 val artBitmap =
@@ -228,7 +239,7 @@ internal fun OneUiMediaCard(
             Spacer(Modifier.width(12.dp))
 
             Column(
-                modifier = Modifier.weight(1f).then(openAppModifier),
+                modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
@@ -529,6 +540,42 @@ private fun OneUiSquigglyProgressBar(
             size = Size(thumbWidth, thumbHeight),
             cornerRadius = CornerRadius(thumbWidth / 2f, thumbWidth / 2f),
         )
+    }
+}
+
+private fun launchMediaApp(context: Context, controller: MediaController) {
+    val activityStarter = runCatching { Dependency.get(ActivityStarter::class.java) }.getOrNull()
+    val sessionActivity = runCatching { controller.sessionActivity }.getOrNull()
+    if (sessionActivity != null) {
+        if (activityStarter != null) {
+            activityStarter.postStartActivityDismissingKeyguard(sessionActivity)
+            return
+        }
+        val sent =
+            runCatching {
+                    val options =
+                        ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                            )
+                    sessionActivity.send(options.toBundle())
+                    true
+                }
+                .getOrDefault(false)
+        if (sent) return
+    }
+
+    val launchIntent =
+        runCatching { context.packageManager.getLaunchIntentForPackage(controller.packageName) }
+            .getOrNull()
+            ?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            } ?: return
+
+    if (activityStarter != null) {
+        activityStarter.postStartActivityDismissingKeyguard(launchIntent, 0)
+    } else {
+        runCatching { context.startActivityAsUser(launchIntent, UserHandle.CURRENT) }
     }
 }
 

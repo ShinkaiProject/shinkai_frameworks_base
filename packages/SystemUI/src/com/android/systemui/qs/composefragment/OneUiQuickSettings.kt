@@ -604,7 +604,16 @@ private fun OneUiCircularTileButton(
             isUnavailable -> onSurface.copy(alpha = 0.38f)
             else -> onSurface
         }
-    val onClick = remember(tileViewModel) { { tileViewModel.mainClick(tileViewModel.expandable) } }
+    val onClick =
+        remember(tileViewModel, state.handlesSecondaryClick) {
+            {
+                if (state.handlesSecondaryClick) {
+                    tileViewModel.toggleClick()
+                } else {
+                    tileViewModel.mainClick(tileViewModel.expandable)
+                }
+            }
+        }
     val onLongClick =
         remember(tileViewModel) { { tileViewModel.settingsClick(tileViewModel.expandable) } }
     val iconProvider: Context.() -> SysUiIcon =
