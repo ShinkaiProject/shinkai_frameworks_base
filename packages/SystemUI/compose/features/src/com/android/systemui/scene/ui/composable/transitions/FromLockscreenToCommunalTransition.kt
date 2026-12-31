@@ -64,6 +64,7 @@ private fun TransitionBuilder.lockscreenToCommunalTransition() {
         scaleDraw(LockscreenElementKeys.Region.Lower, scaleX = 0.9f, scaleY = 0.9f)
         scaleDraw(LockscreenElementKeys.LockIcon, scaleX = 0.9f, scaleY = 0.9f)
         scaleDraw(LockscreenElementKeys.AmbientIndicationArea, scaleX = 0.9f, scaleY = 0.9f)
+        scaleDraw(LockscreenElementKeys.IndicationArea, scaleX = 0.9f, scaleY = 0.9f)
         scaleDraw(LockscreenElementKeys.BatteryChargingButton, scaleX = 0.9f, scaleY = 0.9f)
         scaleDraw(Notifications.Elements.StackPlaceholder, scaleX = 0.9f, scaleY = 0.9f)
 
@@ -72,6 +73,7 @@ private fun TransitionBuilder.lockscreenToCommunalTransition() {
         fade(LockscreenElementKeys.Region.Upper)
         fade(LockscreenElementKeys.Region.Lower)
         fade(LockscreenElementKeys.AmbientIndicationArea)
+        fade(LockscreenElementKeys.IndicationArea)
         fade(LockscreenElementKeys.BatteryChargingButton)
         fade(LockscreenElementKeys.BehindScrim)
 

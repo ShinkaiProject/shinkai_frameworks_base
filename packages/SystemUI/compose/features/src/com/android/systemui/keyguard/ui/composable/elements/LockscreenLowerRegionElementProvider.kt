@@ -17,8 +17,8 @@
 package com.android.systemui.keyguard.ui.composable.elements
 
 import android.content.Context
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -46,7 +46,6 @@ import com.android.systemui.lifecycle.rememberViewModel
 import com.android.systemui.plugins.keyguard.ui.composable.elements.BaseLockscreenElement.ElementSource
 import com.android.systemui.plugins.keyguard.ui.composable.elements.LockscreenElement
 import com.android.systemui.plugins.keyguard.ui.composable.elements.LockscreenElementKeys
-import com.android.systemui.plugins.keyguard.ui.composable.elements.LockscreenElementKeys.IndicationArea
 import com.android.systemui.plugins.keyguard.ui.composable.elements.LockscreenElementKeys.Shortcuts
 import com.android.systemui.plugins.keyguard.ui.composable.elements.LockscreenElementProvider
 import com.android.systemui.plugins.keyguard.ui.composable.elements.LockscreenScope
@@ -82,12 +81,7 @@ constructor(
             ) {
                 ShortcutElement(Shortcuts.Start, viewModel)
 
-                Box(
-                    Modifier.weight(1f)
-                        .wrapContentHeight(Alignment.CenterVertically, unbounded = true)
-                ) {
-                    LockscreenElement(IndicationArea)
-                }
+                Spacer(Modifier.weight(1f))
 
                 ShortcutElement(Shortcuts.End, viewModel)
             }
