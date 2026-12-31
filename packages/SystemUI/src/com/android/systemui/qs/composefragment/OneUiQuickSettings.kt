@@ -166,8 +166,10 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                                 }
                             }
                         }
-                        brightnessSlider()
-                        volumeSlider()
+                        OneUiSlidersCard(
+                            brightnessSlider = brightnessSlider,
+                            volumeSlider = volumeSlider,
+                        )
                         OneUiMediaCard(animate = isMediaAnimating)
                     }
 
@@ -211,11 +213,34 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                     )
                 }
 
-                brightnessSlider()
-                volumeSlider()
+                OneUiSlidersCard(
+                    brightnessSlider = brightnessSlider,
+                    volumeSlider = volumeSlider,
+                )
                 OneUiMediaCard(animate = isMediaAnimating)
             }
         }
+    }
+}
+
+@Composable
+private fun OneUiSlidersCard(
+    brightnessSlider: @Composable () -> Unit,
+    volumeSlider: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cardColor = LocalAndroidColorScheme.current.surfaceEffect1
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(cardColor)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        brightnessSlider()
+        volumeSlider()
     }
 }
 
