@@ -178,6 +178,7 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                             tiles = gridTiles,
                             listening = listening,
                             enableRevealEffect = enableRevealEffect,
+                            defaultExpanded = true,
                             modifier = Modifier.weight(1f).element(Elements.QuickSettingsTiles),
                         )
                     }
@@ -403,18 +404,19 @@ private fun ContentScope.OneUiCircularTilesCard(
     tiles: List<TileViewModel>,
     listening: () -> Boolean,
     enableRevealEffect: Boolean,
+    defaultExpanded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val pages = remember(tiles) { tiles.chunked(ONE_UI_PAGE_SIZE) }
     val allRows = remember(tiles) { tiles.chunked(ONE_UI_GRID_COLUMNS) }
     val canExpand = tiles.size > ONE_UI_PAGE_SIZE
-    var isExpanded by remember { mutableStateOf(false) }
+    var isExpanded by remember(defaultExpanded) { mutableStateOf(defaultExpanded) }
     val pagerState = rememberPagerState(initialPage = 0) { pages.size.coerceAtLeast(1) }
 
-    LaunchedEffect(listening, pagerState) {
+    LaunchedEffect(listening, pagerState, defaultExpanded) {
         snapshotFlow { listening() }.collect { isListening ->
             if (isListening) {
-                isExpanded = false
+                isExpanded = defaultExpanded
                 if (pagerState.currentPage != 0) {
                     pagerState.scrollToPage(0)
                 }

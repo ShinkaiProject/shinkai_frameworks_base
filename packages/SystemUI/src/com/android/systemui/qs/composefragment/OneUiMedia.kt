@@ -17,6 +17,7 @@
 package com.android.systemui.qs.composefragment
 
 import android.app.ActivityOptions
+import android.app.StatusBarManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -86,8 +87,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.android.compose.theme.LocalAndroidColorScheme
-import com.android.systemui.Dependency
-import com.android.systemui.plugins.ActivityStarter
 import com.android.systemui.res.R
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
@@ -544,14 +543,10 @@ private fun OneUiSquigglyProgressBar(
 }
 
 private fun launchMediaApp(context: Context, controller: MediaController) {
-    val activityStarter = runCatching { Dependency.get(ActivityStarter::class.java) }.getOrNull()
     val sessionActivity = runCatching { controller.sessionActivity }.getOrNull()
+    var launched = false
     if (sessionActivity != null) {
-        if (activityStarter != null) {
-            activityStarter.postStartActivityDismissingKeyguard(sessionActivity)
-            return
-        }
-        val sent =
+        launched =
             runCatching {
                     val options =
                         ActivityOptions.makeBasic()
@@ -562,20 +557,31 @@ private fun launchMediaApp(context: Context, controller: MediaController) {
                     true
                 }
                 .getOrDefault(false)
-        if (sent) return
     }
 
-    val launchIntent =
-        runCatching { context.packageManager.getLaunchIntentForPackage(controller.packageName) }
-            .getOrNull()
-            ?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            } ?: return
+    if (!launched) {
+        val launchIntent =
+            runCatching { context.packageManager.getLaunchIntentForPackage(controller.packageName) }
+                .getOrNull()
+                ?.apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    )
+                }
+        if (launchIntent != null) {
+            launched =
+                runCatching {
+                        context.startActivityAsUser(launchIntent, UserHandle.CURRENT)
+                        true
+                    }
+                    .getOrDefault(false)
+        }
+    }
 
-    if (activityStarter != null) {
-        activityStarter.postStartActivityDismissingKeyguard(launchIntent, 0)
-    } else {
-        runCatching { context.startActivityAsUser(launchIntent, UserHandle.CURRENT) }
+    if (launched) {
+        runCatching {
+            context.getSystemService(StatusBarManager::class.java)?.collapsePanels()
+        }
     }
 }
 
