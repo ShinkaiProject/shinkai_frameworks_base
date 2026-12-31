@@ -68,6 +68,12 @@ constructor(
             splitShadeObserver,
             UserHandle.USER_ALL,
         )
+        context.contentResolver.registerContentObserver(
+            Settings.System.getUriFor(Settings.System.QS_ONEUI_LAYOUT),
+            false,
+            splitShadeObserver,
+            UserHandle.USER_ALL,
+        )
     }
 
     private fun readSplitShadeDisabled(): Boolean {
@@ -76,7 +82,13 @@ constructor(
             Settings.System.QS_DISABLE_SPLIT_SHADE,
             0,
             UserHandle.USER_CURRENT,
-        ) != 0
+        ) != 0 ||
+            Settings.System.getIntForUser(
+                context.contentResolver,
+                Settings.System.QS_ONEUI_LAYOUT,
+                0,
+                UserHandle.USER_CURRENT,
+            ) != 0
     }
 
     @Deprecated(

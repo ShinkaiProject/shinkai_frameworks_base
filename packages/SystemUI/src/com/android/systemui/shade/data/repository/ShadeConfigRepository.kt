@@ -107,9 +107,11 @@ constructor(
 
     private var resourceUseSplitShade: Boolean = false
     private var isSplitShadeDisabled: Boolean = false
+    private var isOneUiLayoutEnabled: Boolean = false
 
     private fun updateLegacyUseSplitShade() {
-        legacyUseSplitShade = !isSplitShadeDisabled && resourceUseSplitShade
+        legacyUseSplitShade =
+            !isSplitShadeDisabled && !isOneUiLayoutEnabled && resourceUseSplitShade
     }
 
     private fun updateFromResources() {
@@ -141,6 +143,16 @@ constructor(
                     .flowOn(backgroundDispatcher)
                     .collect { disabled ->
                         isSplitShadeDisabled = disabled
+                        updateLegacyUseSplitShade()
+                    }
+            }
+
+            launch {
+                systemSettingsRepository
+                    .boolSetting(Settings.System.QS_ONEUI_LAYOUT, defaultValue = false)
+                    .flowOn(backgroundDispatcher)
+                    .collect { enabled ->
+                        isOneUiLayoutEnabled = enabled
                         updateLegacyUseSplitShade()
                     }
             }

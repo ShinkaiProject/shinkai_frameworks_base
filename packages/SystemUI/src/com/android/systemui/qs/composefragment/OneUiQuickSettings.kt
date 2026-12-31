@@ -17,6 +17,7 @@
 package com.android.systemui.qs.composefragment
 
 import android.content.Context
+import android.content.res.Configuration
 import android.service.quicksettings.Tile
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -58,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -116,12 +118,14 @@ internal fun ContentScope.OneUiQuickSettingsContent(
             effectivePinned to remaining
         }
 
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     Box(modifier = modifier.fillMaxWidth()) {
         GridAnchor()
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp),
         ) {
             // 1. Top-right action icons row (Edit, Settings, Power)
             OneUiTopActionRow(
@@ -129,45 +133,85 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                 onEditClicked = onEditClicked,
             )
 
-            // 2. Pinned Wi-Fi & Bluetooth full-pill cards (shared-element transition from QQS)
-            if (pinnedTiles.isNotEmpty()) {
+            if (isLandscape) {
+                // Landscape 2-column One UI layout: left = connectivity + sliders + media, right = circular tiles
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    pinnedTiles.forEach { tileViewModel ->
-                        Element(
-                            tileViewModel.spec.toElementKey(enableRevealEffect),
-                            Modifier.weight(1f),
-                        ) {
-                            OneUiPinnedPillTile(
-                                tileViewModel = tileViewModel,
-                                listening = listening,
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (pinnedTiles.isNotEmpty()) {
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                            )
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                pinnedTiles.forEach { tileViewModel ->
+                                    Element(
+                                        tileViewModel.spec.toElementKey(enableRevealEffect),
+                                        Modifier.weight(1f),
+                                    ) {
+                                        OneUiPinnedPillTile(
+                                            tileViewModel = tileViewModel,
+                                            listening = listening,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        brightnessSlider()
+                        volumeSlider()
+                        OneUiMediaCard()
+                    }
+
+                    if (gridTiles.isNotEmpty()) {
+                        OneUiCircularTilesCard(
+                            tiles = gridTiles,
+                            listening = listening,
+                            enableRevealEffect = enableRevealEffect,
+                            modifier = Modifier.weight(1f).element(Elements.QuickSettingsTiles),
+                        )
+                    }
+                }
+            } else {
+                // Portrait single-column One UI layout
+                if (pinnedTiles.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        pinnedTiles.forEach { tileViewModel ->
+                            Element(
+                                tileViewModel.spec.toElementKey(enableRevealEffect),
+                                Modifier.weight(1f),
+                            ) {
+                                OneUiPinnedPillTile(
+                                    tileViewModel = tileViewModel,
+                                    listening = listening,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
                 }
+
+                if (gridTiles.isNotEmpty()) {
+                    OneUiCircularTilesCard(
+                        tiles = gridTiles,
+                        listening = listening,
+                        enableRevealEffect = enableRevealEffect,
+                        modifier = Modifier.element(Elements.QuickSettingsTiles),
+                    )
+                }
+
+                brightnessSlider()
+                volumeSlider()
+                OneUiMediaCard()
             }
-
-            // 3. Rounded container card with 4x2 circular icon-only toggles + pagination dots
-            if (gridTiles.isNotEmpty()) {
-                OneUiCircularTilesCard(
-                    tiles = gridTiles,
-                    listening = listening,
-                    enableRevealEffect = enableRevealEffect,
-                    modifier = Modifier.element(Elements.QuickSettingsTiles),
-                )
-            }
-
-            // 4. Brightness slider row + circular auto/manual brightness button
-            brightnessSlider()
-
-            // 5. Volume slider row + circular ringer/vibrate button
-            volumeSlider()
-
-            // 6. Compact One UI media player card (always shown; displays "No media playing" when idle)
-            OneUiMediaCard()
         }
     }
 }
@@ -350,30 +394,26 @@ private fun ContentScope.OneUiCircularTilesCard(
 
     val cardColor = LocalAndroidColorScheme.current.surfaceEffect1
     val onSurface = MaterialTheme.colorScheme.onSurface
-    val dragThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
+    val dragThresholdPx = with(LocalDensity.current) { 20.dp.toPx() }
 
-    val dragExpandModifier =
-        if (canExpand) {
-            Modifier.pointerInput(canExpand) {
-                var accumulatedDragY = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { accumulatedDragY = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        accumulatedDragY += dragAmount
-                        if (!isExpanded && accumulatedDragY >= dragThresholdPx) {
-                            isExpanded = true
-                            accumulatedDragY = 0f
-                        } else if (isExpanded && accumulatedDragY <= -dragThresholdPx) {
-                            isExpanded = false
-                            accumulatedDragY = 0f
-                        }
-                    },
-                    onDragEnd = { accumulatedDragY = 0f },
-                    onDragCancel = { accumulatedDragY = 0f },
-                )
-            }
-        } else {
-            Modifier
+    val handleDragModifier =
+        Modifier.pointerInput(canExpand) {
+            var accumulatedDragY = 0f
+            detectVerticalDragGestures(
+                onDragStart = { accumulatedDragY = 0f },
+                onVerticalDrag = { _, dragAmount ->
+                    accumulatedDragY += dragAmount
+                    if (!isExpanded && accumulatedDragY >= dragThresholdPx) {
+                        isExpanded = true
+                        accumulatedDragY = 0f
+                    } else if (isExpanded && accumulatedDragY <= -dragThresholdPx) {
+                        isExpanded = false
+                        accumulatedDragY = 0f
+                    }
+                },
+                onDragEnd = { accumulatedDragY = 0f },
+                onDragCancel = { accumulatedDragY = 0f },
+            )
         }
 
     Column(
@@ -382,7 +422,6 @@ private fun ContentScope.OneUiCircularTilesCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(28.dp))
                 .background(cardColor)
-                .then(dragExpandModifier)
                 .animateContentSize(
                     animationSpec =
                         spring(
@@ -390,9 +429,9 @@ private fun ContentScope.OneUiCircularTilesCard(
                             stiffness = Spring.StiffnessMediumLow,
                         )
                 )
-                .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 12.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (isExpanded && canExpand) {
             // Expanded state: show all tiles in a multi-row 4-column circular grid
@@ -438,39 +477,17 @@ private fun ContentScope.OneUiCircularTilesCard(
                     }
                 }
             }
-
-            if (pages.size > 1) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    repeat(pages.size) { index ->
-                        val selected = pagerState.currentPage == index
-                        Box(
-                            modifier =
-                                Modifier.size(width = if (selected) 10.dp else 6.dp, height = 6.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selected) {
-                                            onSurface
-                                        } else {
-                                            onSurface.copy(alpha = 0.35f)
-                                        }
-                                    )
-                        )
-                    }
-                }
-            }
         }
 
-        // Subtle drag handle pill at bottom of the card (drag down/up or tap to expand/collapse)
+        // Expand/collapse trigger exclusively on the bottom pill handle (drag or tap)
         if (canExpand) {
             Box(
                 modifier =
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
+                        .then(handleDragModifier)
                         .clickable { isExpanded = !isExpanded }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(

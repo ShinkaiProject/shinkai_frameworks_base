@@ -23,6 +23,8 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.UserHandle
 import androidx.compose.animation.core.animateFloatAsState
@@ -534,55 +536,101 @@ private fun rememberActiveOneUiMediaState(context: Context): OneUiMediaState? {
             return@DisposableEffect onDispose {}
         }
 
-        var trackedController: MediaController? = null
-        val controllerCallback =
-            object : MediaController.Callback() {
-                override fun onPlaybackStateChanged(state: PlaybackState?) {
-                    trackedController?.let { activeState = it.toOneUiMediaState(context) }
-                }
+        val mainHandler = Handler(Looper.getMainLooper())
+        val trackedCallbacks = mutableMapOf<MediaController, MediaController.Callback>()
+        var currentControllers: List<MediaController> = emptyList()
 
-                override fun onMetadataChanged(metadata: MediaMetadata?) {
-                    trackedController?.let { activeState = it.toOneUiMediaState(context) }
-                }
-
-                override fun onSessionDestroyed() {
-                    trackedController = null
-                    activeState = null
-                }
-            }
-
-        fun pickController(controllers: List<MediaController>?) {
+        fun refreshActiveState() {
             val chosen =
-                controllers
-                    ?.firstOrNull {
-                        it.playbackState?.state == PlaybackState.STATE_PLAYING
-                    }
-                    ?: controllers?.firstOrNull { it.metadata != null }
-            if (chosen?.sessionToken != trackedController?.sessionToken) {
-                runCatching { trackedController?.unregisterCallback(controllerCallback) }
-                trackedController = chosen
-                runCatching { chosen?.registerCallback(controllerCallback) }
-            }
+                currentControllers.firstOrNull {
+                    it.playbackState?.state == PlaybackState.STATE_PLAYING ||
+                        it.playbackState?.state == PlaybackState.STATE_BUFFERING
+                }
+                    ?: currentControllers.firstOrNull { it.metadata != null }
+                    ?: currentControllers.firstOrNull()
             activeState = chosen?.toOneUiMediaState(context)
+        }
+
+        fun updateControllers(controllers: List<MediaController>?) {
+            val nextList = controllers.orEmpty()
+            val nextTokens = nextList.map { it.sessionToken }.toSet()
+
+            // Unregister callbacks for sessions that are no longer active
+            val iterator = trackedCallbacks.entries.iterator()
+            while (iterator.hasNext()) {
+                val (ctrl, cb) = iterator.next()
+                if (ctrl.sessionToken !in nextTokens) {
+                    runCatching { ctrl.unregisterCallback(cb) }
+                    iterator.remove()
+                }
+            }
+
+            // Register callbacks for any newly active sessions
+            val existingTokens = trackedCallbacks.keys.map { it.sessionToken }.toSet()
+            nextList.forEach { ctrl ->
+                if (ctrl.sessionToken !in existingTokens) {
+                    val cb =
+                        object : MediaController.Callback() {
+                            override fun onPlaybackStateChanged(state: PlaybackState?) {
+                                refreshActiveState()
+                            }
+
+                            override fun onMetadataChanged(metadata: MediaMetadata?) {
+                                refreshActiveState()
+                            }
+
+                            override fun onSessionDestroyed() {
+                                currentControllers =
+                                    currentControllers.filterNot {
+                                        it.sessionToken == ctrl.sessionToken
+                                    }
+                                trackedCallbacks.remove(ctrl)
+                                refreshActiveState()
+                            }
+                        }
+                    runCatching { ctrl.registerCallback(cb, mainHandler) }
+                    trackedCallbacks[ctrl] = cb
+                }
+            }
+
+            currentControllers = nextList
+            refreshActiveState()
         }
 
         val sessionsListener =
             MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
-                context.mainExecutor.execute { pickController(controllers) }
+                mainHandler.post { updateControllers(controllers) }
             }
 
-        runCatching {
-            sessionManager.addOnActiveSessionsChangedListener(
-                null,
-                UserHandle.CURRENT,
-                context.mainExecutor,
-                sessionsListener,
-            )
-            pickController(sessionManager.getActiveSessionsForUser(null, UserHandle.CURRENT))
+        val userHandle = UserHandle.of(UserHandle.myUserId())
+        val registered =
+            runCatching {
+                    sessionManager.addOnActiveSessionsChangedListener(
+                        null,
+                        UserHandle.ALL,
+                        context.mainExecutor,
+                        sessionsListener,
+                    )
+                    updateControllers(sessionManager.getActiveSessionsForUser(null, UserHandle.ALL))
+                    true
+                }
+                .getOrDefault(false)
+
+        if (!registered) {
+            runCatching {
+                sessionManager.addOnActiveSessionsChangedListener(
+                    null,
+                    userHandle,
+                    context.mainExecutor,
+                    sessionsListener,
+                )
+                updateControllers(sessionManager.getActiveSessionsForUser(null, userHandle))
+            }
         }
 
         onDispose {
-            runCatching { trackedController?.unregisterCallback(controllerCallback) }
+            trackedCallbacks.forEach { (ctrl, cb) -> runCatching { ctrl.unregisterCallback(cb) } }
+            trackedCallbacks.clear()
             runCatching { sessionManager.removeOnActiveSessionsChangedListener(sessionsListener) }
         }
     }
@@ -590,22 +638,30 @@ private fun rememberActiveOneUiMediaState(context: Context): OneUiMediaState? {
     return activeState
 }
 
-private fun MediaController.toOneUiMediaState(context: Context): OneUiMediaState? {
-    val meta = metadata ?: return null
+private fun MediaController.toOneUiMediaState(context: Context): OneUiMediaState {
+    val meta = metadata
+    val appLabel =
+        runCatching {
+                val appInfo = context.packageManager.getApplicationInfo(packageName, 0)
+                context.packageManager.getApplicationLabel(appInfo).toString()
+            }
+            .getOrNull()
     val title =
-        meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-            ?: meta.getString(MediaMetadata.METADATA_KEY_TITLE)
-            ?: return null
+        meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf { it.isNotBlank() }
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+            ?: appLabel?.takeIf { it.isNotBlank() }
+            ?: "Media"
     val subtitle =
-        meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-            ?: meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+        meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.takeIf { it.isNotBlank() }
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
             ?: ""
     val artwork =
-        meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
-            ?: meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-    val duration = meta.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+        meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+    val duration = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
     val pb = playbackState
     val isPlaying = pb?.state == PlaybackState.STATE_PLAYING
     val pkgResources =
