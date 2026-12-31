@@ -257,13 +257,26 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
                 constraints = Constraints.fixedWidth(constraints.maxWidth)
             )
 
-        var upperRegionMaxHeight = lockIconBounds.top - statusBarPlaceable.measuredHeight
-        var lowerRegionMaxHeight = constraints.maxHeight - lockIconBounds.bottom
+        val spaceBelowUdfps = (constraints.maxHeight - lockIconBounds.bottom).coerceAtLeast(0)
 
-        if (!isUdfpsSupported) {
+        val lowerRegionPlaceable =
+            lowerRegionMeasurable.measure(
+                Constraints(
+                    minWidth = 0,
+                    maxWidth = constraints.maxWidth.coerceAtLeast(0),
+                    minHeight = 0,
+                    maxHeight = spaceBelowUdfps,
+                )
+            )
+
+        val placeAmbientBelowUdfps =
+            isUdfpsSupported &&
+                spaceBelowUdfps >=
+                    ambientIndicationPlaceable.measuredHeight + lowerRegionPlaceable.measuredHeight
+
+        var upperRegionMaxHeight = lockIconBounds.top - statusBarPlaceable.measuredHeight
+        if (!placeAmbientBelowUdfps) {
             upperRegionMaxHeight -= ambientIndicationPlaceable.measuredHeight
-        } else {
-            lowerRegionMaxHeight -= ambientIndicationPlaceable.measuredHeight
         }
 
         val upperRegionPlaceable =
@@ -276,16 +289,6 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
                 )
             )
 
-        val lowerRegionPlaceable =
-            lowerRegionMeasurable.measure(
-                Constraints(
-                    minWidth = 0,
-                    maxWidth = constraints.maxWidth.coerceAtLeast(0),
-                    minHeight = 0,
-                    maxHeight = lowerRegionMaxHeight.coerceAtLeast(0),
-                )
-            )
-
         val settingsMenuPlaceable = settingsMenuMeasurable.measure(constraints)
 
         val batteryChargingButtonPlaceable = batteryChargingButtonMeasurable?.measure(constraints)
@@ -295,17 +298,23 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
             upperRegionPlaceable.placeRelative(0, statusBarPlaceable.measuredHeight)
             lockIconPlaceable.place(lockIconBounds.left, lockIconBounds.top)
 
-            if (isUdfpsSupported) {
-                // Place below UDFPS icon.
+            if (placeAmbientBelowUdfps) {
+                // Place centered between the UDFPS icon and the lower region.
+                val ambientGap =
+                    spaceBelowUdfps -
+                        lowerRegionPlaceable.measuredHeight -
+                        ambientIndicationPlaceable.measuredHeight
                 ambientIndicationPlaceable.placeRelative(
                     0,
-                    lockIconBounds.top + lockIconPlaceable.measuredHeight,
+                    lockIconBounds.bottom + ambientGap / 2,
                 )
             } else {
-                // Place above lock icon.
+                // Place above the lock / UDFPS icon when there isn't enough room below it.
                 ambientIndicationPlaceable.placeRelative(
                     0,
-                    lockIconBounds.top - ambientIndicationPlaceable.measuredHeight,
+                    (lockIconBounds.top - ambientIndicationPlaceable.measuredHeight).coerceAtLeast(
+                        statusBarPlaceable.measuredHeight
+                    ),
                 )
             }
 
