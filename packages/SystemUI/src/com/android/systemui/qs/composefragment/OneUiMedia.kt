@@ -18,7 +18,6 @@ package com.android.systemui.qs.composefragment
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.drawable.Drawable
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -52,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +68,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -82,17 +84,23 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.android.compose.theme.LocalAndroidColorScheme
 import com.android.systemui.res.R
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 
+private val appLabelCache = ConcurrentHashMap<String, String>()
+private val customActionIconCache = ConcurrentHashMap<String, ImageBitmap>()
+
+@Immutable
 private data class OneUiMediaAction(
     val action: String,
     val name: CharSequence?,
-    val icon: Drawable?,
+    val iconBitmap: ImageBitmap,
     val extras: android.os.Bundle?,
 )
 
+@Immutable
 private data class OneUiMediaState(
     val controller: MediaController,
     val title: String,
@@ -107,7 +115,10 @@ private data class OneUiMediaState(
 )
 
 @Composable
-internal fun OneUiMediaCard(modifier: Modifier = Modifier) {
+internal fun OneUiMediaCard(
+    animate: () -> Boolean = { true },
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val mediaState = rememberActiveOneUiMediaState(context)
 
@@ -121,8 +132,14 @@ internal fun OneUiMediaCard(modifier: Modifier = Modifier) {
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var livePositionMs by
         remember(mediaState?.controller) { mutableLongStateOf(mediaState?.positionMs ?: 0L) }
+    var isAnimating by remember { mutableStateOf(animate()) }
+
+    LaunchedEffect(animate) {
+        snapshotFlow { animate() }.collect { isAnimating = it }
+    }
 
     LaunchedEffect(
+        isAnimating,
         mediaState?.isPlaying,
         mediaState?.positionMs,
         mediaState?.lastUpdateTimeMs,
@@ -135,8 +152,9 @@ internal fun OneUiMediaCard(modifier: Modifier = Modifier) {
             return@LaunchedEffect
         }
         livePositionMs = mediaState.currentPositionMs()
+        if (!isAnimating) return@LaunchedEffect
         while (mediaState.isPlaying && mediaState.durationMs > 0L) {
-            delay(250L)
+            delay(500L)
             if (!isScrubbing) {
                 livePositionMs = mediaState.currentPositionMs()
             }
@@ -145,7 +163,7 @@ internal fun OneUiMediaCard(modifier: Modifier = Modifier) {
 
     val durationMs = mediaState?.durationMs ?: 0L
     val isPlaying = mediaState?.isPlaying == true
-    val progress =
+    val progressProvider: () -> Float = {
         if (mediaState == null) {
             0f
         } else if (isScrubbing) {
@@ -155,6 +173,7 @@ internal fun OneUiMediaCard(modifier: Modifier = Modifier) {
         } else {
             0f
         }
+    }
 
     Column(
         modifier =
@@ -280,8 +299,9 @@ internal fun OneUiMediaCard(modifier: Modifier = Modifier) {
             }
 
             OneUiSquigglyProgressBar(
-                progress = progress,
+                progressProvider = progressProvider,
                 isPlaying = isPlaying,
+                animateWave = isAnimating,
                 activeColor = accentColor,
                 inactiveColor = onSurface.copy(alpha = 0.28f),
                 thumbColor = if (mediaState != null) onSurface else onSurfaceVariant.copy(alpha = 0.5f),
@@ -316,29 +336,21 @@ internal fun OneUiMediaCard(modifier: Modifier = Modifier) {
             }
 
             mediaState?.customActions?.take(2)?.forEach { customAction ->
-                val actionBitmap =
-                    remember(customAction.icon) {
-                        runCatching {
-                            customAction.icon?.mutate()?.toBitmap(48, 48)?.asImageBitmap()
-                        }.getOrNull()
-                    }
-                if (actionBitmap != null) {
-                    IconButton(
-                        onClick = {
-                            mediaState.controller.transportControls.sendCustomAction(
-                                customAction.action,
-                                customAction.extras,
-                            )
-                        },
-                        modifier = Modifier.size(32.dp),
-                    ) {
-                        Icon(
-                            bitmap = actionBitmap,
-                            contentDescription = customAction.name?.toString(),
-                            tint = onSurface.copy(alpha = 0.85f),
-                            modifier = Modifier.size(18.dp),
+                IconButton(
+                    onClick = {
+                        mediaState.controller.transportControls.sendCustomAction(
+                            customAction.action,
+                            customAction.extras,
                         )
-                    }
+                    },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        bitmap = customAction.iconBitmap,
+                        contentDescription = customAction.name?.toString(),
+                        tint = onSurface.copy(alpha = 0.85f),
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -351,6 +363,7 @@ private fun OneUiPlayPauseIcon(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
+    val playPath = remember { Path() }
     Canvas(modifier = modifier) {
         if (isPlaying) {
             val barWidth = size.width * 0.24f
@@ -372,22 +385,21 @@ private fun OneUiPlayPauseIcon(
                 cornerRadius = corner,
             )
         } else {
-            val path =
-                Path().apply {
-                    moveTo(size.width * 0.24f, size.height * 0.14f)
-                    lineTo(size.width * 0.84f, size.height * 0.50f)
-                    lineTo(size.width * 0.24f, size.height * 0.86f)
-                    close()
-                }
-            drawPath(path = path, color = tint)
+            playPath.rewind()
+            playPath.moveTo(size.width * 0.24f, size.height * 0.14f)
+            playPath.lineTo(size.width * 0.84f, size.height * 0.50f)
+            playPath.lineTo(size.width * 0.24f, size.height * 0.86f)
+            playPath.close()
+            drawPath(path = playPath, color = tint)
         }
     }
 }
 
 @Composable
 private fun OneUiSquigglyProgressBar(
-    progress: Float,
+    progressProvider: () -> Float,
     isPlaying: Boolean,
+    animateWave: Boolean,
     activeColor: Color,
     inactiveColor: Color,
     thumbColor: Color,
@@ -397,15 +409,16 @@ private fun OneUiSquigglyProgressBar(
     onScrubEnd: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val amplitudeFraction by
+    val amplitudeFractionState =
         animateFloatAsState(
             targetValue = if (isPlaying) 1f else 0f,
             label = "OneUiSquigglyAmplitude",
         )
     var phase by remember { mutableFloatStateOf(0f) }
+    val wavePath = remember { Path() }
 
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(isPlaying, animateWave) {
+        if (!isPlaying || !animateWave) return@LaunchedEffect
         var lastFrameNs = 0L
         while (true) {
             withFrameNanos { frameNs ->
@@ -418,7 +431,7 @@ private fun OneUiSquigglyProgressBar(
         }
     }
 
-    var latestFraction by remember { mutableFloatStateOf(progress) }
+    var latestFraction by remember { mutableFloatStateOf(0f) }
     val gestureModifier =
         if (enabled) {
             Modifier.pointerInput(enabled) {
@@ -450,21 +463,22 @@ private fun OneUiSquigglyProgressBar(
         }
 
     Canvas(modifier = modifier.then(gestureModifier)) {
+        val currentProgress = progressProvider().coerceIn(0f, 1f)
         val centerY = size.height / 2f
         val thumbWidth = 3.dp.toPx()
         val thumbHeight = 14.dp.toPx()
         val strokeWidth = 2.5.dp.toPx()
         val waveLength = 22.dp.toPx()
-        val maxAmplitude = 3.2.dp.toPx() * amplitudeFraction
+        val maxAmplitude = 3.2.dp.toPx() * amplitudeFractionState.value
         val usableWidth = (size.width - thumbWidth).coerceAtLeast(0f)
-        val thumbCenterX = (thumbWidth / 2f) + usableWidth * progress.coerceIn(0f, 1f)
+        val thumbCenterX = (thumbWidth / 2f) + usableWidth * currentProgress
         val gap = 4.dp.toPx()
 
         // Active squiggly segment (left of thumb)
         val activeEndX = (thumbCenterX - gap).coerceAtLeast(0f)
         if (activeEndX > 1f) {
-            val path = Path()
-            val stepPx = 2.dp.toPx()
+            wavePath.rewind()
+            val stepPx = 3.dp.toPx()
             var x = 0f
             var first = true
             while (x <= activeEndX) {
@@ -476,16 +490,16 @@ private fun OneUiSquigglyProgressBar(
                             maxAmplitude *
                             edgeFade
                 if (first) {
-                    path.moveTo(x, y)
+                    wavePath.moveTo(x, y)
                     first = false
                 } else {
-                    path.lineTo(x, y)
+                    wavePath.lineTo(x, y)
                 }
                 x += stepPx
             }
-            path.lineTo(activeEndX, centerY)
+            wavePath.lineTo(activeEndX, centerY)
             drawPath(
-                path = path,
+                path = wavePath,
                 color = activeColor,
                 style =
                     Stroke(
@@ -641,15 +655,17 @@ private fun rememberActiveOneUiMediaState(context: Context): OneUiMediaState? {
 private fun MediaController.toOneUiMediaState(context: Context): OneUiMediaState {
     val meta = metadata
     val appLabel =
-        runCatching {
-                val appInfo = context.packageManager.getApplicationInfo(packageName, 0)
-                context.packageManager.getApplicationLabel(appInfo).toString()
-            }
-            .getOrNull()
+        appLabelCache.getOrPut(packageName) {
+            runCatching {
+                    val appInfo = context.packageManager.getApplicationInfo(packageName, 0)
+                    context.packageManager.getApplicationLabel(appInfo).toString()
+                }
+                .getOrDefault("")
+        }
     val title =
         meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf { it.isNotBlank() }
             ?: meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
-            ?: appLabel?.takeIf { it.isNotBlank() }
+            ?: appLabel.takeIf { it.isNotBlank() }
             ?: "Media"
     val subtitle =
         meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.takeIf { it.isNotBlank() }
@@ -664,17 +680,24 @@ private fun MediaController.toOneUiMediaState(context: Context): OneUiMediaState
     val duration = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
     val pb = playbackState
     val isPlaying = pb?.state == PlaybackState.STATE_PLAYING
-    val pkgResources =
-        runCatching { context.packageManager.getResourcesForApplication(packageName) }.getOrNull()
     val customActions =
-        pb?.customActions?.mapNotNull { ca ->
-            val iconDrawable =
-                runCatching { pkgResources?.getDrawable(ca.icon, null) }.getOrNull()
-            if (iconDrawable != null) {
+        pb?.customActions?.take(2)?.mapNotNull { ca ->
+            val cacheKey = "$packageName:${ca.icon}"
+            val iconBitmap =
+                customActionIconCache[cacheKey]
+                    ?: runCatching {
+                            val pkgRes =
+                                context.packageManager.getResourcesForApplication(packageName)
+                            pkgRes.getDrawable(ca.icon, null)?.mutate()?.toBitmap(48, 48)
+                                ?.asImageBitmap()
+                        }
+                        .getOrNull()
+                        ?.also { customActionIconCache[cacheKey] = it }
+            if (iconBitmap != null) {
                 OneUiMediaAction(
                     action = ca.action,
                     name = ca.name,
-                    icon = iconDrawable,
+                    iconBitmap = iconBitmap,
                     extras = ca.extras,
                 )
             } else {

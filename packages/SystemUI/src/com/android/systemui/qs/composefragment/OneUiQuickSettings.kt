@@ -47,9 +47,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,6 +57,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.compose.animation.Expandable
 import com.android.compose.animation.scene.ContentScope
+import com.android.compose.modifiers.thenIf
 import com.android.compose.theme.LocalAndroidColorScheme
 import com.android.systemui.common.shared.model.Icon as SysUiIcon
 import com.android.systemui.common.ui.compose.Icon as SysUiComposeIcon
@@ -119,6 +121,7 @@ internal fun ContentScope.OneUiQuickSettingsContent(
         }
 
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isMediaAnimating: () -> Boolean = { isAlwaysComposedContentVisible() }
 
     Box(modifier = modifier.fillMaxWidth()) {
         GridAnchor()
@@ -165,7 +168,7 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                         }
                         brightnessSlider()
                         volumeSlider()
-                        OneUiMediaCard()
+                        OneUiMediaCard(animate = isMediaAnimating)
                     }
 
                     if (gridTiles.isNotEmpty()) {
@@ -210,7 +213,7 @@ internal fun ContentScope.OneUiQuickSettingsContent(
 
                 brightnessSlider()
                 volumeSlider()
-                OneUiMediaCard()
+                OneUiMediaCard(animate = isMediaAnimating)
             }
         }
     }
@@ -296,7 +299,7 @@ private fun OneUiPinnedPillTile(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
 
-    val circleBg by
+    val circleBgState =
         animateColorAsState(
             targetValue =
                 if (isActive) {
@@ -306,16 +309,17 @@ private fun OneUiPinnedPillTile(
                 },
             label = "OneUiPinnedCircleBg",
         )
-    val iconColor by
-        animateColorAsState(
-            targetValue =
-                if (isActive) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else {
-                    onSurface
-                },
-            label = "OneUiPinnedIconColor",
-        )
+    val iconColor =
+        if (isActive) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            onSurface
+        }
+    val onClick = remember(tileViewModel) { { tileViewModel.mainClick(tileViewModel.expandable) } }
+    val onLongClick =
+        remember(tileViewModel) { { tileViewModel.settingsClick(tileViewModel.expandable) } }
+    val iconProvider: Context.() -> SysUiIcon =
+        remember(state.icon, state.iconSupplier) { { resolveTileIcon(state) } }
 
     Row(
         modifier =
@@ -324,19 +328,20 @@ private fun OneUiPinnedPillTile(
                 .clip(RoundedCornerShape(35.dp))
                 .background(cardColor)
                 .combinedClickable(
-                    onClick = { tileViewModel.mainClick(tileViewModel.expandable) },
-                    onLongClick = { tileViewModel.settingsClick(tileViewModel.expandable) },
+                    onClick = onClick,
+                    onLongClick = onLongClick,
                 )
                 .padding(start = 12.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
-            modifier = Modifier.size(46.dp).clip(CircleShape).background(circleBg),
+            modifier =
+                Modifier.size(46.dp).drawBehind { drawCircle(color = circleBgState.value) },
             contentAlignment = Alignment.Center,
         ) {
             SmallTileContent(
-                iconProvider = { resolveTileIcon(state) },
+                iconProvider = iconProvider,
                 color = iconColor,
                 size = { 22.dp },
             )
@@ -422,13 +427,15 @@ private fun ContentScope.OneUiCircularTilesCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(28.dp))
                 .background(cardColor)
-                .animateContentSize(
-                    animationSpec =
-                        spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        )
-                )
+                .thenIf(canExpand && layoutState.isIdle(contentKey)) {
+                    Modifier.animateContentSize(
+                        animationSpec =
+                            spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            )
+                    )
+                }
                 .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -439,11 +446,12 @@ private fun ContentScope.OneUiCircularTilesCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                allRows.forEach { rowTiles ->
+                allRows.forEachIndexed { rowIdx, rowTiles ->
                     OneUiTileRow(
                         rowTiles = rowTiles,
                         listening = listening,
                         enableRevealEffect = enableRevealEffect,
+                        useSharedElement = rowIdx < ONE_UI_GRID_ROWS,
                     )
                 }
             }
@@ -451,6 +459,8 @@ private fun ContentScope.OneUiCircularTilesCard(
             // Collapsed state: 4x2 paginated grid
             HorizontalPager(
                 state = pagerState,
+                beyondViewportPageCount = 0,
+                key = { it },
                 modifier = Modifier.fillMaxWidth(),
             ) { pageIndex ->
                 val pageTiles = pages.getOrElse(pageIndex) { emptyList() }
@@ -473,6 +483,7 @@ private fun ContentScope.OneUiCircularTilesCard(
                             rowTiles = rowTiles,
                             listening = listening,
                             enableRevealEffect = enableRevealEffect,
+                            useSharedElement = pageIndex == 0,
                         )
                     }
                 }
@@ -507,6 +518,7 @@ private fun ContentScope.OneUiTileRow(
     rowTiles: List<TileViewModel>,
     listening: () -> Boolean,
     enableRevealEffect: Boolean,
+    useSharedElement: Boolean,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -516,11 +528,20 @@ private fun ContentScope.OneUiTileRow(
         for (colIdx in 0 until ONE_UI_GRID_COLUMNS) {
             val tile = rowTiles.getOrNull(colIdx)
             if (tile != null) {
-                Element(tile.spec.toElementKey(enableRevealEffect), Modifier) {
-                    OneUiCircularTileButton(
-                        tileViewModel = tile,
-                        listening = listening,
-                    )
+                key(tile.spec) {
+                    if (useSharedElement) {
+                        Element(tile.spec.toElementKey(enableRevealEffect), Modifier) {
+                            OneUiCircularTileButton(
+                                tileViewModel = tile,
+                                listening = listening,
+                            )
+                        }
+                    } else {
+                        OneUiCircularTileButton(
+                            tileViewModel = tile,
+                            listening = listening,
+                        )
+                    }
                 }
             } else {
                 Spacer(Modifier.size(56.dp))
@@ -542,7 +563,7 @@ private fun OneUiCircularTileButton(
     val isUnavailable = state.state == Tile.STATE_UNAVAILABLE
     val onSurface = MaterialTheme.colorScheme.onSurface
 
-    val bgColor by
+    val bgColorState =
         animateColorAsState(
             targetValue =
                 when {
@@ -552,31 +573,32 @@ private fun OneUiCircularTileButton(
                 },
             label = "OneUiCircleTileBg",
         )
-    val iconColor by
-        animateColorAsState(
-            targetValue =
-                when {
-                    isActive -> MaterialTheme.colorScheme.onPrimary
-                    isUnavailable -> onSurface.copy(alpha = 0.38f)
-                    else -> onSurface
-                },
-            label = "OneUiCircleTileIcon",
-        )
+    val iconColor =
+        when {
+            isActive -> MaterialTheme.colorScheme.onPrimary
+            isUnavailable -> onSurface.copy(alpha = 0.38f)
+            else -> onSurface
+        }
+    val onClick = remember(tileViewModel) { { tileViewModel.mainClick(tileViewModel.expandable) } }
+    val onLongClick =
+        remember(tileViewModel) { { tileViewModel.settingsClick(tileViewModel.expandable) } }
+    val iconProvider: Context.() -> SysUiIcon =
+        remember(state.icon, state.iconSupplier) { { resolveTileIcon(state) } }
 
     Box(
         modifier =
             modifier
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(bgColor)
+                .drawBehind { drawCircle(color = bgColorState.value) }
                 .combinedClickable(
-                    onClick = { tileViewModel.mainClick(tileViewModel.expandable) },
-                    onLongClick = { tileViewModel.settingsClick(tileViewModel.expandable) },
+                    onClick = onClick,
+                    onLongClick = onLongClick,
                 ),
         contentAlignment = Alignment.Center,
     ) {
         SmallTileContent(
-            iconProvider = { resolveTileIcon(state) },
+            iconProvider = iconProvider,
             color = iconColor,
             size = { 24.dp },
         )
@@ -589,12 +611,18 @@ private fun BindTileListening(
     listening: () -> Boolean,
 ) {
     val token = remember { Any() }
-    val isListening = listening()
-    DisposableEffect(tileViewModel, isListening) {
-        if (isListening) {
-            tileViewModel.startListening(token)
+    LaunchedEffect(tileViewModel, listening) {
+        try {
+            snapshotFlow { listening() }.collect { isListening ->
+                if (isListening) {
+                    tileViewModel.startListening(token)
+                } else {
+                    tileViewModel.stopListening(token)
+                }
+            }
+        } finally {
+            tileViewModel.stopListening(token)
         }
-        onDispose { tileViewModel.stopListening(token) }
     }
 }
 
