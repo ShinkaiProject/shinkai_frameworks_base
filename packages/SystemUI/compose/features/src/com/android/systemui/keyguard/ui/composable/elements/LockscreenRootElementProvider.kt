@@ -368,9 +368,17 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
                 constraints.maxHeight - lowerRegionPlaceable.measuredHeight,
             )
 
+            val defaultSettingsMenuY = constraints.maxHeight - settingsMenuPlaceable.measuredHeight
+            val settingsMenuY =
+                if (isUdfpsSupported && defaultSettingsMenuY < lockIconBounds.bottom) {
+                    (lockIconBounds.top - settingsMenuPlaceable.measuredHeight)
+                        .coerceAtLeast(statusBarPlaceable.measuredHeight)
+                } else {
+                    defaultSettingsMenuY
+                }
             settingsMenuPlaceable.placeRelative(
                 (constraints.maxWidth - settingsMenuPlaceable.measuredWidth) / 2,
-                constraints.maxHeight - settingsMenuPlaceable.measuredHeight,
+                settingsMenuY,
             )
 
             batteryChargingButtonPlaceable?.placeRelative(
