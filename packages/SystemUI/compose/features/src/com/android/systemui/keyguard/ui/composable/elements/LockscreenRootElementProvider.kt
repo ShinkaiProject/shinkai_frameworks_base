@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.VerticalAlignmentLine
 import androidx.compose.ui.res.booleanResource
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
@@ -121,7 +122,7 @@ constructor(
                     )
 
                 with(scopeFactory.create(contentScope, innerContext)) {
-                    LockscreenSceneLayout(viewModel.isUdfpsSupported)
+                    LockscreenSceneLayout(viewModel.isUdfpsSupported, viewModel.isOnAod)
                 }
             }
         }
@@ -203,9 +204,11 @@ object LockIconAlignmentLines {
 @Composable
 private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
     isUdfpsSupported: Boolean,
+    isOnAod: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val isBlurredWallpaperOnShadeSupported = booleanResource(R.bool.config_supportBlurredWallpaper)
+    val aodBurnInOffset = dimensionResource(R.dimen.default_burn_in_prevention_offset)
 
     // LINT.IfChange
     Layout(
@@ -268,7 +271,8 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
 
         val spaceBelowUdfps = (constraints.maxHeight - lockIconBounds.bottom).coerceAtLeast(0)
         val indicationGapPx = 8.dp.roundToPx()
-        val ambientGapPx = 4.dp.roundToPx()
+        val ambientGapPx =
+            4.dp.roundToPx() + if (isOnAod) aodBurnInOffset.roundToPx() + 4.dp.roundToPx() else 0
 
         val lowerRegionPlaceable =
             lowerRegionMeasurable.measure(
@@ -322,11 +326,15 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
             upperRegionPlaceable.placeRelative(0, statusBarPlaceable.measuredHeight)
             lockIconPlaceable.place(lockIconBounds.left, lockIconBounds.top)
 
+            var topAboveUdfps = lockIconBounds.top
             if (placeIndicationAboveUdfps) {
                 val indicationY =
                     (lockIconBounds.top - indicationGapPx - indicationAreaPlaceable.measuredHeight)
                         .coerceAtLeast(statusBarPlaceable.measuredHeight)
                 indicationAreaPlaceable.placeRelative(0, indicationY)
+                if (indicationAreaPlaceable.measuredHeight > 0) {
+                    topAboveUdfps = min(topAboveUdfps, indicationY)
+                }
 
                 val ambientTopGap =
                     if (indicationAreaPlaceable.measuredHeight > 0) ambientGapPx else indicationGapPx
@@ -334,6 +342,9 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
                     (indicationY - ambientTopGap - ambientIndicationPlaceable.measuredHeight)
                         .coerceAtLeast(statusBarPlaceable.measuredHeight)
                 ambientIndicationPlaceable.placeRelative(0, ambientY)
+                if (ambientIndicationPlaceable.measuredHeight > 0) {
+                    topAboveUdfps = min(topAboveUdfps, ambientY)
+                }
             } else {
                 val lowerTop = constraints.maxHeight - lowerRegionPlaceable.measuredHeight
                 val indicationY =
@@ -355,11 +366,13 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
                     )
                 } else {
                     // Place above the lock / UDFPS icon when there isn't enough room below it.
-                    ambientIndicationPlaceable.placeRelative(
-                        0,
+                    val ambientY =
                         (lockIconBounds.top - ambientIndicationPlaceable.measuredHeight)
-                            .coerceAtLeast(statusBarPlaceable.measuredHeight),
-                    )
+                            .coerceAtLeast(statusBarPlaceable.measuredHeight)
+                    ambientIndicationPlaceable.placeRelative(0, ambientY)
+                    if (ambientIndicationPlaceable.measuredHeight > 0) {
+                        topAboveUdfps = min(topAboveUdfps, ambientY)
+                    }
                 }
             }
 
@@ -371,7 +384,7 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
             val defaultSettingsMenuY = constraints.maxHeight - settingsMenuPlaceable.measuredHeight
             val settingsMenuY =
                 if (isUdfpsSupported && defaultSettingsMenuY < lockIconBounds.bottom) {
-                    (lockIconBounds.top - settingsMenuPlaceable.measuredHeight)
+                    (topAboveUdfps - settingsMenuPlaceable.measuredHeight + 16.dp.roundToPx())
                         .coerceAtLeast(statusBarPlaceable.measuredHeight)
                 } else {
                     defaultSettingsMenuY
