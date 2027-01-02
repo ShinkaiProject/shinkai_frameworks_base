@@ -31,6 +31,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -474,8 +475,6 @@ private fun ContentScope.OneUiCircularTilesCard(
                     )
                 }
                 .padding(
-                    start = 16.dp,
-                    end = 16.dp,
                     top = if (isCompactRows) 12.dp else 18.dp,
                     bottom =
                         when {
@@ -490,7 +489,7 @@ private fun ContentScope.OneUiCircularTilesCard(
         if (isExpanded && canExpand) {
             // Expanded state (portrait only): show all tiles in a multi-row 4-column circular grid
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 allRows.forEach { rowTiles ->
@@ -505,6 +504,8 @@ private fun ContentScope.OneUiCircularTilesCard(
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 0,
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                pageSpacing = 12.dp,
                 key = { it },
                 modifier = Modifier.fillMaxWidth(),
             ) { pageIndex ->
@@ -540,6 +541,7 @@ private fun ContentScope.OneUiCircularTilesCard(
             Box(
                 modifier =
                     Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .then(handleDragModifier)
                         .clickable { isExpanded = !isExpanded }
@@ -584,21 +586,25 @@ private fun OneUiTileRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (colIdx in 0 until ONE_UI_GRID_COLUMNS) {
             val tile = rowTiles.getOrNull(colIdx)
-            if (tile != null) {
-                key(tile.spec) {
-                    OneUiCircularTileButton(
-                        tileViewModel = tile,
-                        listening = listening,
-                        tileSize = tileSize,
-                    )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (tile != null) {
+                    key(tile.spec) {
+                        OneUiCircularTileButton(
+                            tileViewModel = tile,
+                            listening = listening,
+                            tileSize = tileSize,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.size(tileSize))
                 }
-            } else {
-                Spacer(Modifier.size(tileSize))
             }
         }
     }
