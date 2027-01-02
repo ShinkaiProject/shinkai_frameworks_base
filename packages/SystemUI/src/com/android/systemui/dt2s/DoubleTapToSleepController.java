@@ -549,7 +549,10 @@ public final class DoubleTapToSleepController implements CoreStartable {
     private void triggerSleep() {
         Log.d(TAG, "DT2S: goToSleep");
         try {
-            mPowerManager.goToSleep(SystemClock.uptimeMillis());
+            mPowerManager.goToSleep(
+                    SystemClock.uptimeMillis(),
+                    PowerManager.GO_TO_SLEEP_REASON_DOUBLE_TAP,
+                    0);
         } catch (SecurityException e) {
             Log.e(TAG, "goToSleep denied — check DEVICE_POWER in privapp-permissions: "
                     + e.getMessage());
