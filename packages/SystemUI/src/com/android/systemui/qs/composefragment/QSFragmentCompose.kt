@@ -329,6 +329,7 @@ constructor(
      */
     @Composable
     private fun CollapsableQuickSettingsSTL() {
+        val oneUiLayout = rememberQsOneUiLayout()
         val nextCookie = remember {
             object {
                 var value = 0
@@ -341,7 +342,10 @@ constructor(
                 transitions =
                     transitions {
                         from(QuickQuickSettings, QuickSettings) {
-                            quickQuickSettingsToQuickSettings(viewModel::animateTilesExpansion::get)
+                            quickQuickSettingsToQuickSettings(
+                                animateTilesExpansion = viewModel::animateTilesExpansion::get,
+                                isOneUiLayout = { oneUiLayout },
+                            )
                         }
                         to(SceneKeys.EditMode) {
                             spec = tween(durationMillis = EDIT_MODE_TIME_MILLIS)
@@ -967,25 +971,21 @@ constructor(
                                     },
                                     brightnessSlider = {
                                         if (viewModel.isBrightnessSliderVisible) {
-                                            Element(Elements.BrightnessSlider, modifier = modifier) {
-                                                BrightnessSlider(
-                                                    viewModel = viewModel,
-                                                    layoutState = layoutState,
-                                                    showAutoBrightness = true,
-                                                )
-                                            }
+                                            BrightnessSlider(
+                                                viewModel = viewModel,
+                                                layoutState = layoutState,
+                                                showAutoBrightness = true,
+                                            )
                                         }
                                     },
                                     volumeSlider = {
-                                        Element(Elements.VolumeSlider, modifier = modifier) {
-                                            QsVolumeSliderRow(
-                                                viewModel = viewModel.volumeSliderViewModel,
-                                                ringerMode = viewModel.ringerMode,
-                                                onRingerModeClicked = viewModel::onRingerModeClicked,
-                                                showRingerMode = true,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        }
+                                        QsVolumeSliderRow(
+                                            viewModel = viewModel.volumeSliderViewModel,
+                                            ringerMode = viewModel.ringerMode,
+                                            onRingerModeClicked = viewModel::onRingerModeClicked,
+                                            showRingerMode = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
                                     },
                                     showMedia = viewModel.qsMediaVisible,
                                 )

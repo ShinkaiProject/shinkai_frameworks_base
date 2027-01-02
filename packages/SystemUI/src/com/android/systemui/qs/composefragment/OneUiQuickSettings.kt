@@ -81,7 +81,6 @@ import com.android.systemui.qs.footer.ui.viewmodel.FooterActionsViewModel
 import com.android.systemui.qs.panels.ui.compose.infinitegrid.SmallTileContent
 import com.android.systemui.qs.panels.ui.viewmodel.TileViewModel
 import com.android.systemui.qs.shared.ui.QuickSettings.Elements
-import com.android.systemui.qs.shared.ui.QuickSettings.Elements.toElementKey
 import com.android.systemui.qs.tileimpl.QSTileImpl
 import com.android.systemui.res.R
 
@@ -124,8 +123,6 @@ internal fun ContentScope.OneUiQuickSettingsContent(
     val isMediaAnimating: () -> Boolean = { isAlwaysComposedContentVisible() }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        GridAnchor()
-
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp),
@@ -136,89 +133,90 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                 onEditClicked = onEditClicked,
             )
 
-            if (isLandscape) {
-                // Landscape 2-column One UI layout: left = connectivity + sliders + media, right = circular tiles
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                GridAnchor()
+
+                if (isLandscape) {
+                    // Landscape 2-column One UI layout: left = connectivity + sliders + media, right = circular tiles
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (pinnedTiles.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    pinnedTiles.forEach { tileViewModel ->
+                                        key(tileViewModel.spec) {
+                                            OneUiPinnedPillTile(
+                                                tileViewModel = tileViewModel,
+                                                listening = listening,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            OneUiSlidersCard(
+                                brightnessSlider = brightnessSlider,
+                                volumeSlider = volumeSlider,
+                            )
+                            OneUiMediaCard(animate = isMediaAnimating)
+                        }
+
+                        if (gridTiles.isNotEmpty()) {
+                            OneUiCircularTilesCard(
+                                tiles = gridTiles,
+                                listening = listening,
+                                defaultExpanded = true,
+                                modifier = Modifier.weight(1f).element(Elements.QuickSettingsTiles),
+                            )
+                        }
+                    }
+                } else {
+                    // Portrait single-column One UI layout
                     Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (pinnedTiles.isNotEmpty()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 pinnedTiles.forEach { tileViewModel ->
-                                    Element(
-                                        tileViewModel.spec.toElementKey(enableRevealEffect),
-                                        Modifier.weight(1f),
-                                    ) {
+                                    key(tileViewModel.spec) {
                                         OneUiPinnedPillTile(
                                             tileViewModel = tileViewModel,
                                             listening = listening,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
                             }
                         }
+
+                        if (gridTiles.isNotEmpty()) {
+                            OneUiCircularTilesCard(
+                                tiles = gridTiles,
+                                listening = listening,
+                                modifier = Modifier.element(Elements.QuickSettingsTiles),
+                            )
+                        }
+
                         OneUiSlidersCard(
                             brightnessSlider = brightnessSlider,
                             volumeSlider = volumeSlider,
                         )
                         OneUiMediaCard(animate = isMediaAnimating)
                     }
-
-                    if (gridTiles.isNotEmpty()) {
-                        OneUiCircularTilesCard(
-                            tiles = gridTiles,
-                            listening = listening,
-                            enableRevealEffect = enableRevealEffect,
-                            defaultExpanded = true,
-                            modifier = Modifier.weight(1f).element(Elements.QuickSettingsTiles),
-                        )
-                    }
                 }
-            } else {
-                // Portrait single-column One UI layout
-                if (pinnedTiles.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        pinnedTiles.forEach { tileViewModel ->
-                            Element(
-                                tileViewModel.spec.toElementKey(enableRevealEffect),
-                                Modifier.weight(1f),
-                            ) {
-                                OneUiPinnedPillTile(
-                                    tileViewModel = tileViewModel,
-                                    listening = listening,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (gridTiles.isNotEmpty()) {
-                    OneUiCircularTilesCard(
-                        tiles = gridTiles,
-                        listening = listening,
-                        enableRevealEffect = enableRevealEffect,
-                        modifier = Modifier.element(Elements.QuickSettingsTiles),
-                    )
-                }
-
-                OneUiSlidersCard(
-                    brightnessSlider = brightnessSlider,
-                    volumeSlider = volumeSlider,
-                )
-                OneUiMediaCard(animate = isMediaAnimating)
             }
         }
     }
@@ -403,7 +401,6 @@ private fun OneUiPinnedPillTile(
 private fun ContentScope.OneUiCircularTilesCard(
     tiles: List<TileViewModel>,
     listening: () -> Boolean,
-    enableRevealEffect: Boolean,
     defaultExpanded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -473,12 +470,10 @@ private fun ContentScope.OneUiCircularTilesCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                allRows.forEachIndexed { rowIdx, rowTiles ->
+                allRows.forEach { rowTiles ->
                     OneUiTileRow(
                         rowTiles = rowTiles,
                         listening = listening,
-                        enableRevealEffect = enableRevealEffect,
-                        useSharedElement = rowIdx < ONE_UI_GRID_ROWS,
                     )
                 }
             }
@@ -509,8 +504,6 @@ private fun ContentScope.OneUiCircularTilesCard(
                         OneUiTileRow(
                             rowTiles = rowTiles,
                             listening = listening,
-                            enableRevealEffect = enableRevealEffect,
-                            useSharedElement = pageIndex == 0,
                         )
                     }
                 }
@@ -541,11 +534,9 @@ private fun ContentScope.OneUiCircularTilesCard(
 }
 
 @Composable
-private fun ContentScope.OneUiTileRow(
+private fun OneUiTileRow(
     rowTiles: List<TileViewModel>,
     listening: () -> Boolean,
-    enableRevealEffect: Boolean,
-    useSharedElement: Boolean,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -556,19 +547,10 @@ private fun ContentScope.OneUiTileRow(
             val tile = rowTiles.getOrNull(colIdx)
             if (tile != null) {
                 key(tile.spec) {
-                    if (useSharedElement) {
-                        Element(tile.spec.toElementKey(enableRevealEffect), Modifier) {
-                            OneUiCircularTileButton(
-                                tileViewModel = tile,
-                                listening = listening,
-                            )
-                        }
-                    } else {
-                        OneUiCircularTileButton(
-                            tileViewModel = tile,
-                            listening = listening,
-                        )
-                    }
+                    OneUiCircularTileButton(
+                        tileViewModel = tile,
+                        listening = listening,
+                    )
                 }
             } else {
                 Spacer(Modifier.size(56.dp))

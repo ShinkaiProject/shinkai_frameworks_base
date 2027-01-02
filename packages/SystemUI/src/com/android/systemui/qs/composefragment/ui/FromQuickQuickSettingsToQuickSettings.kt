@@ -21,8 +21,29 @@ import com.android.systemui.qs.composefragment.SceneKeys
 import com.android.systemui.qs.shared.ui.QuickSettings.Elements
 
 fun TransitionBuilder.quickQuickSettingsToQuickSettings(
-    animateTilesExpansion: () -> Boolean = { true }
+    animateTilesExpansion: () -> Boolean = { true },
+    isOneUiLayout: () -> Boolean = { false },
 ) {
+    if (isOneUiLayout()) {
+        // One UI QS uses a distinct card-based layout (pinned pills, circular tiles,
+        // sliders card, media card) that does not match AOSP QQS tiles/sliders.
+        // Disable shared-element morphing so QQS tiles/sliders do not flash or snap
+        // at expansion boundaries, and crossfade smoothly with anchored motion.
+        sharedElement(Elements.TileElementMatcher, enabled = false)
+        sharedElement(Elements.BrightnessSlider, enabled = false)
+        sharedElement(Elements.VolumeSlider, enabled = false)
+
+        fractionRange(end = 0.45f) {
+            fade(SceneKeys.QuickQuickSettings.rootElementKey)
+        }
+        anchoredTranslate(SceneKeys.QuickQuickSettings.rootElementKey, Elements.GridAnchor)
+
+        fractionRange(start = 0.35f, end = 0.9f) {
+            fade(Elements.QuickSettingsContent)
+        }
+        anchoredTranslate(Elements.QuickSettingsContent, Elements.GridAnchor)
+        return
+    }
 
     fractionRange(start = 0.43f) { fade(Elements.QuickSettingsContent) }
 

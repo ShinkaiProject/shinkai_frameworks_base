@@ -509,43 +509,33 @@ private fun ContentScope.QuickSettingsContent(
                             },
                             brightnessSlider = {
                                 if (viewModel.qsContainerViewModel.isBrightnessSliderVisible) {
-                                    Element(
-                                        key = QuickSettings.Elements.BrightnessSlider,
+                                    QsBrightnessSliderRow(
+                                        showAutoBrightness = true,
                                         modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        QsBrightnessSliderRow(
-                                            showAutoBrightness = true,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) { sliderModifier ->
-                                            BrightnessSliderContainer(
-                                                viewModel.qsContainerViewModel
-                                                    .brightnessSliderViewModel,
-                                                containerColors =
-                                                    ContainerColors(
-                                                        Color.Transparent,
-                                                        ContainerColors.defaultContainerColor,
-                                                    ),
-                                                modifier = sliderModifier,
-                                            )
-                                        }
+                                    ) { sliderModifier ->
+                                        BrightnessSliderContainer(
+                                            viewModel.qsContainerViewModel
+                                                .brightnessSliderViewModel,
+                                            containerColors =
+                                                ContainerColors(
+                                                    Color.Transparent,
+                                                    ContainerColors.defaultContainerColor,
+                                                ),
+                                            modifier = sliderModifier,
+                                        )
                                     }
                                 }
                             },
                             volumeSlider = {
                                 val volumeSliderViewModel = viewModel.volumeSliderViewModel
                                 if (volumeSliderViewModel != null) {
-                                    Element(
-                                        key = QuickSettings.Elements.VolumeSlider,
+                                    QsVolumeSliderRow(
+                                        viewModel = volumeSliderViewModel,
+                                        ringerMode = viewModel.ringerMode,
+                                        onRingerModeClicked = viewModel::onRingerModeClicked,
+                                        showRingerMode = true,
                                         modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        QsVolumeSliderRow(
-                                            viewModel = volumeSliderViewModel,
-                                            ringerMode = viewModel.ringerMode,
-                                            onRingerModeClicked = viewModel::onRingerModeClicked,
-                                            showRingerMode = true,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
+                                    )
                                 }
                             },
                             showMedia = viewModel.qsContainerViewModel.showMedia,
