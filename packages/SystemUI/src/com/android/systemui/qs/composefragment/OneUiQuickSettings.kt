@@ -86,7 +86,7 @@ import com.android.systemui.res.R
 
 private const val ONE_UI_GRID_COLUMNS = 4
 private const val ONE_UI_GRID_ROWS = 2
-private const val ONE_UI_PAGE_SIZE = ONE_UI_GRID_COLUMNS * ONE_UI_GRID_ROWS
+private const val ONE_UI_LANDSCAPE_GRID_ROWS = 3
 
 private val WIFI_SPECS = setOf("internet", "wifi")
 private val BT_SPECS = setOf("bt", "bluetooth")
@@ -137,7 +137,9 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                 GridAnchor()
 
                 if (isLandscape) {
-                    // Landscape 2-column One UI layout: left = connectivity + sliders + media, right = circular tiles
+                    // Landscape 2-column One UI layout:
+                    // left = Wi-Fi & Bluetooth pills + circular tiles card,
+                    // right = brightness/volume sliders card + media player card
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -145,12 +147,12 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                     ) {
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             if (pinnedTiles.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     pinnedTiles.forEach { tileViewModel ->
                                         key(tileViewModel.spec) {
@@ -163,20 +165,27 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                                     }
                                 }
                             }
+
+                            if (gridTiles.isNotEmpty()) {
+                                OneUiCircularTilesCard(
+                                    tiles = gridTiles,
+                                    listening = listening,
+                                    rows = ONE_UI_LANDSCAPE_GRID_ROWS,
+                                    allowExpand = false,
+                                    modifier = Modifier.element(Elements.QuickSettingsTiles),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             OneUiSlidersCard(
                                 brightnessSlider = brightnessSlider,
                                 volumeSlider = volumeSlider,
                             )
                             OneUiMediaCard(animate = isMediaAnimating)
-                        }
-
-                        if (gridTiles.isNotEmpty()) {
-                            OneUiCircularTilesCard(
-                                tiles = gridTiles,
-                                listening = listening,
-                                defaultExpanded = true,
-                                modifier = Modifier.weight(1f).element(Elements.QuickSettingsTiles),
-                            )
                         }
                     }
                 } else {
@@ -206,6 +215,7 @@ internal fun ContentScope.OneUiQuickSettingsContent(
                             OneUiCircularTilesCard(
                                 tiles = gridTiles,
                                 listening = listening,
+                                allowExpand = true,
                                 modifier = Modifier.element(Elements.QuickSettingsTiles),
                             )
                         }
@@ -401,19 +411,22 @@ private fun OneUiPinnedPillTile(
 private fun ContentScope.OneUiCircularTilesCard(
     tiles: List<TileViewModel>,
     listening: () -> Boolean,
-    defaultExpanded: Boolean = false,
+    rows: Int = ONE_UI_GRID_ROWS,
+    allowExpand: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val pages = remember(tiles) { tiles.chunked(ONE_UI_PAGE_SIZE) }
+    val pageSize = ONE_UI_GRID_COLUMNS * rows
+    val pages = remember(tiles, pageSize) { tiles.chunked(pageSize) }
     val allRows = remember(tiles) { tiles.chunked(ONE_UI_GRID_COLUMNS) }
-    val canExpand = tiles.size > ONE_UI_PAGE_SIZE
-    var isExpanded by remember(defaultExpanded) { mutableStateOf(defaultExpanded) }
+    val canExpand = allowExpand && tiles.size > pageSize
+    var isExpanded by remember(allowExpand) { mutableStateOf(false) }
     val pagerState = rememberPagerState(initialPage = 0) { pages.size.coerceAtLeast(1) }
+    val isCompactRows = rows > ONE_UI_GRID_ROWS
 
-    LaunchedEffect(listening, pagerState, defaultExpanded) {
+    LaunchedEffect(listening, pagerState, allowExpand) {
         snapshotFlow { listening() }.collect { isListening ->
             if (isListening) {
-                isExpanded = defaultExpanded
+                isExpanded = false
                 if (pagerState.currentPage != 0) {
                     pagerState.scrollToPage(0)
                 }
@@ -460,12 +473,22 @@ private fun ContentScope.OneUiCircularTilesCard(
                             )
                     )
                 }
-                .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = if (isCompactRows) 12.dp else 18.dp,
+                    bottom =
+                        when {
+                            canExpand -> 8.dp
+                            pages.size > 1 -> if (isCompactRows) 10.dp else 12.dp
+                            else -> if (isCompactRows) 12.dp else 18.dp
+                        },
+                ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompactRows) 8.dp else if (canExpand) 10.dp else 12.dp),
     ) {
         if (isExpanded && canExpand) {
-            // Expanded state: show all tiles in a multi-row 4-column circular grid
+            // Expanded state (portrait only): show all tiles in a multi-row 4-column circular grid
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -478,7 +501,7 @@ private fun ContentScope.OneUiCircularTilesCard(
                 }
             }
         } else {
-            // Collapsed state: 4x2 paginated grid
+            // Collapsed / landscape state: 4xN paginated grid
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 0,
@@ -488,9 +511,10 @@ private fun ContentScope.OneUiCircularTilesCard(
                 val pageTiles = pages.getOrElse(pageIndex) { emptyList() }
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactRows) 10.dp else 16.dp),
                 ) {
-                    for (rowIdx in 0 until ONE_UI_GRID_ROWS) {
+                    val tileSize = if (isCompactRows) 52.dp else 56.dp
+                    for (rowIdx in 0 until rows) {
                         val start = rowIdx * ONE_UI_GRID_COLUMNS
                         val rowTiles =
                             if (start < pageTiles.size) {
@@ -504,14 +528,15 @@ private fun ContentScope.OneUiCircularTilesCard(
                         OneUiTileRow(
                             rowTiles = rowTiles,
                             listening = listening,
+                            tileSize = tileSize,
                         )
                     }
                 }
             }
         }
 
-        // Expand/collapse trigger exclusively on the bottom pill handle (drag or tap)
         if (canExpand) {
+            // Portrait: expand/collapse trigger on the bottom pill handle (drag or tap)
             Box(
                 modifier =
                     Modifier.fillMaxWidth()
@@ -529,6 +554,24 @@ private fun ContentScope.OneUiCircularTilesCard(
                             .background(onSurface.copy(alpha = 0.32f))
                 )
             }
+        } else if (pages.size > 1) {
+            // Landscape (expand locked): subtle page indicator dots for HorizontalPager
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (index in pages.indices) {
+                    val isCurrent = pagerState.currentPage == index
+                    Box(
+                        modifier =
+                            Modifier.size(if (isCurrent) 6.dp else 5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    onSurface.copy(alpha = if (isCurrent) 0.72f else 0.25f)
+                                )
+                    )
+                }
+            }
         }
     }
 }
@@ -537,6 +580,7 @@ private fun ContentScope.OneUiCircularTilesCard(
 private fun OneUiTileRow(
     rowTiles: List<TileViewModel>,
     listening: () -> Boolean,
+    tileSize: androidx.compose.ui.unit.Dp = 56.dp,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -550,10 +594,11 @@ private fun OneUiTileRow(
                     OneUiCircularTileButton(
                         tileViewModel = tile,
                         listening = listening,
+                        tileSize = tileSize,
                     )
                 }
             } else {
-                Spacer(Modifier.size(56.dp))
+                Spacer(Modifier.size(tileSize))
             }
         }
     }
@@ -564,6 +609,7 @@ private fun OneUiTileRow(
 private fun OneUiCircularTileButton(
     tileViewModel: TileViewModel,
     listening: () -> Boolean,
+    tileSize: androidx.compose.ui.unit.Dp = 56.dp,
     modifier: Modifier = Modifier,
 ) {
     BindTileListening(tileViewModel, listening)
@@ -606,7 +652,7 @@ private fun OneUiCircularTileButton(
     Box(
         modifier =
             modifier
-                .size(56.dp)
+                .size(tileSize)
                 .clip(CircleShape)
                 .drawBehind { drawCircle(color = bgColorState.value) }
                 .combinedClickable(
