@@ -109,7 +109,7 @@ public class AxSpoofManager implements IAxSpoofManager {
     private static final String LAST_REVOCATION_REASON_KEY =
             "spoof_trickystore_last_revocation_reason";
     private static final String OFFICIAL_KEYBOX_URL =
-            "https://gitea.com/Evolution-X/keybox/raw/branch/main/keybox.xml";
+            "https://gitea.com/Synkaeon/keybox/raw/branch/main/keybox.xml";
 
     private static final String VENDING_PACKAGE = "com.android.vending";
     private static final String[] GMS_FAMILY = {
