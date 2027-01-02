@@ -132,6 +132,10 @@ constructor(
     private val lockScreenMediaPlayerUri =
         secureSettings.getUriFor(Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN)
 
+    /** Track whether One UI QS layout is enabled (uses its own Compose media card in QS). */
+    private val oneUiQsLayoutUri = Settings.System.getUriFor(Settings.System.QS_ONEUI_LAYOUT)
+    private var isOneUiQsLayout: Boolean = readOneUiQsLayout()
+
     /**
      * Whether we "skip" QQS during panel expansion.
      *
@@ -633,11 +637,28 @@ constructor(
                                 true,
                                 UserHandle.USER_CURRENT,
                             )
+                    } else if (uri == oneUiQsLayoutUri) {
+                        val enabled = readOneUiQsLayout()
+                        if (isOneUiQsLayout != enabled) {
+                            isOneUiQsLayout = enabled
+                            context.mainExecutor.execute {
+                                updateDesiredLocation(
+                                    forceNoAnimation = true,
+                                    forceStateUpdate = true,
+                                )
+                            }
+                        }
                     }
                 }
             }
         secureSettings.registerContentObserverForUserAsync(
             Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN,
+            settingsObserver,
+            UserHandle.USER_ALL,
+        )
+        context.contentResolver.registerContentObserver(
+            oneUiQsLayoutUri,
+            false,
             settingsObserver,
             UserHandle.USER_ALL,
         )
@@ -1250,9 +1271,11 @@ constructor(
                 isMediaControlPopupShowing && StatusBarQuickActionChips.isEnabled ->
                     LOCATION_STATUS_BAR_POPUP
                 onCommunal -> LOCATION_COMMUNAL_HUB
-                (qsExpansion > 0.0f || inSplitShade) && !onLockscreen -> LOCATION_QS
-                qsExpansion > EXPANSION_THRESHOLD && onLockscreen -> LOCATION_QS
-                onLockscreen && isSplitShadeExpanding() -> LOCATION_QS
+                !isOneUiQsLayout && (qsExpansion > 0.0f || inSplitShade) && !onLockscreen ->
+                    LOCATION_QS
+                !isOneUiQsLayout && qsExpansion > EXPANSION_THRESHOLD && onLockscreen ->
+                    LOCATION_QS
+                !isOneUiQsLayout && onLockscreen && isSplitShadeExpanding() -> LOCATION_QS
                 onLockscreen && isTransformingToFullShadeAndInQQS() -> LOCATION_QQS
 
                 // Communal does not have its own StatusBarState so it should always have higher
@@ -1289,12 +1312,20 @@ constructor(
         // When communal showing while dreaming, skipQqsOnExpansion is also true but we want to
         // return the calculated location, so it won't disappear as soon as shade is pulled down.
         if (isCommunalShowing) return location
-        if (skipQqsOnExpansion) {
+        if (skipQqsOnExpansion && !isOneUiQsLayout) {
             // When doing an immediate expand or collapse, we want to keep it in QS.
             return LOCATION_QS
         }
         return location
     }
+
+    private fun readOneUiQsLayout(): Boolean =
+        Settings.System.getIntForUser(
+            context.contentResolver,
+            Settings.System.QS_ONEUI_LAYOUT,
+            0,
+            UserHandle.USER_CURRENT,
+        ) != 0
 
     private fun isSplitShadeExpanding(): Boolean {
         return inSplitShade && isTransitioningToFullShade
