@@ -777,11 +777,22 @@ constructor(
                         }
                     }
 
+                val oneUiLayout = rememberQsOneUiLayout()
+                val oneUiQqsSliderAlphaModifier =
+                    Modifier.thenIf(oneUiLayout) {
+                        Modifier.graphicsLayer {
+                            alpha =
+                                (1f - viewModel.expansionState.progress / 0.30f).coerceIn(0f, 1f)
+                        }
+                    }
                 val volumeSettings = rememberQsVolumeSettings()
                 val brightnessSettings = rememberQsBrightnessSettings()
                 val VolumeSlider: @Composable () -> Unit = {
                     if (volumeSettings.volumeMode == VOLUME_SLIDER_MODE_ALWAYS) {
-                        Element(Elements.VolumeSlider, modifier = modifier) {
+                        Element(
+                            Elements.VolumeSlider,
+                            modifier = modifier.then(oneUiQqsSliderAlphaModifier),
+                        ) {
                             QsVolumeSliderRow(
                                 viewModel = viewModel.volumeSliderViewModel,
                                 ringerMode = viewModel.ringerMode,
@@ -793,7 +804,10 @@ constructor(
                     }
                 }
                 val BrightnessSlider: @Composable () -> Unit = {
-                    Element(Elements.BrightnessSlider, modifier = modifier) {
+                    Element(
+                        Elements.BrightnessSlider,
+                        modifier = modifier.then(oneUiQqsSliderAlphaModifier),
+                    ) {
                         BrightnessSlider(
                             viewModel = viewModel,
                             layoutState = layoutState,

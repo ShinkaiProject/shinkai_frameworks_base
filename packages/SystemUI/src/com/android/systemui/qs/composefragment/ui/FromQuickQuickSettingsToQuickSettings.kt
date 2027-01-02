@@ -33,7 +33,12 @@ fun TransitionBuilder.quickQuickSettingsToQuickSettings(
         sharedElement(Elements.BrightnessSlider, enabled = false)
         sharedElement(Elements.VolumeSlider, enabled = false)
 
-        fractionRange(end = 0.45f) {
+        fractionRange(end = 0.30f) {
+            fade(Elements.BrightnessSlider)
+            fade(Elements.VolumeSlider)
+        }
+
+        fractionRange(end = 0.40f) {
             fade(SceneKeys.QuickQuickSettings.rootElementKey)
         }
         anchoredTranslate(SceneKeys.QuickQuickSettings.rootElementKey, Elements.GridAnchor)
