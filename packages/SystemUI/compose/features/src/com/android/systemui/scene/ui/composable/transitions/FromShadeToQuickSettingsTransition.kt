@@ -37,8 +37,7 @@ fun TransitionBuilder.shadeToQuickSettingsTransition(
 
     fractionRange(start = 0.43f, end = 1f - SHARED_TILE_PICKER_THRESHOLD) {
         if (TileRevealFlag.isEnabledInSingleShade) {
-            fade(Elements.BrightnessSlider)
-            fade(Elements.VolumeSlider)
+            fade(QsSliderElementMatcher)
             fade(QsTileElementNoRevealMatcher)
         } else {
             fade(Elements.QuickSettingsContent)
@@ -50,6 +49,11 @@ fun TransitionBuilder.shadeToQuickSettingsTransition(
     sharedElement(Elements.TileElementMatcher, enabled = animateQsTilesAsShared())
     sharedElement(Elements.BrightnessSlider)
     sharedElement(Elements.VolumeSlider)
+
+    // Fade out QQS-only sliders (e.g. One UI QS layout with always-show sliders) before
+    // QuickSettingsContent fades in at 0.43f to prevent overlapping double sliders.
+    fractionRange(end = 0.30f) { fade(QqsSliderElementMatcher) }
+    anchoredTranslate(QqsSliderElementMatcher, Elements.GridAnchor)
 
     // This will animate between 0f (QQS) and 0.5, fading in the QQS tiles when coming back
     // from non first page QS. The QS content ends fading out at 0.43f, so there's a brief
@@ -116,5 +120,21 @@ private val QqsTileElementMatcher =
     object : ElementMatcher {
         override fun matches(key: ElementKey, content: ContentKey): Boolean {
             return content == Scenes.Shade && Elements.TileElementMatcher.matches(key, content)
+        }
+    }
+
+private val QqsSliderElementMatcher =
+    object : ElementMatcher {
+        override fun matches(key: ElementKey, content: ContentKey): Boolean {
+            return content == Scenes.Shade &&
+                (key == Elements.BrightnessSlider || key == Elements.VolumeSlider)
+        }
+    }
+
+private val QsSliderElementMatcher =
+    object : ElementMatcher {
+        override fun matches(key: ElementKey, content: ContentKey): Boolean {
+            return content != Scenes.Shade &&
+                (key == Elements.BrightnessSlider || key == Elements.VolumeSlider)
         }
     }
